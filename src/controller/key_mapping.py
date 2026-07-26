@@ -1,0 +1,33 @@
+"""Validate and resolve human-readable keyboard names."""
+
+from typing import Any
+
+from src.exceptions import InvalidKeyMappingError
+
+NAMED_KEYS = {"up", "down", "left", "right", "space", "esc"}
+LETTER_KEYS = {"w", "a", "s", "d"}
+
+
+def validate_key_name(name: str) -> str:
+    """Return normalized supported key name or raise."""
+    normalized = name.strip().lower()
+    if normalized not in NAMED_KEYS | LETTER_KEYS:
+        raise InvalidKeyMappingError(f"Unsupported key name: {name!r}")
+    return normalized
+
+
+def resolve_key(name: str) -> Any:
+    """Resolve a name to a pynput key value."""
+    from pynput.keyboard import Key
+
+    normalized = validate_key_name(name)
+    return getattr(Key, normalized) if normalized in NAMED_KEYS else normalized
+
+
+def validate_mapping(mapping: dict[str, str]) -> dict[str, str]:
+    """Validate required profile actions."""
+    required = {"accelerate", "brake", "left", "right"}
+    missing = required - mapping.keys()
+    if missing:
+        raise InvalidKeyMappingError(f"Missing key mappings: {sorted(missing)}")
+    return {action: validate_key_name(name) for action, name in mapping.items()}
