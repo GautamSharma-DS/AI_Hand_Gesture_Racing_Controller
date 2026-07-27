@@ -7,6 +7,7 @@ from src.camera import CameraDiagnostics
 from src.gesture import Command
 from src.gesture.steering_detector import SteeringResult
 from src.hand_tracking import HandTrackingResult, SteeringHands
+from src.ml import RecognitionDiagnostics
 from src.performance import PerformanceSnapshot
 
 from .landmark_renderer import LandmarkStyle, draw_landmarks
@@ -42,6 +43,7 @@ def build_hud_lines(
     camera: CameraDiagnostics | None,
     settings: VisualizationSettings,
     recommendation: str | None = None,
+    recognition: RecognitionDiagnostics | None = None,
 ) -> list[str]:
     """Build HUD text safely even when optional diagnostics are unavailable."""
     live = sum(
@@ -67,6 +69,31 @@ def build_hud_lines(
         f"Accelerator: {'ON' if pedal is Command.ACCELERATE else 'off'} | "
         f"Brake: {'ON' if pedal in (Command.BRAKE, Command.REVERSE) else 'off'}",
     ]
+    if recognition:
+        loaded = "yes" if recognition.model_loaded else "no"
+        fingers = "/".join(
+            f"{name[0].upper()}:{state[0].upper()}"
+            for name, state in zip(
+                ("thumb", "index", "middle", "ring", "pinky"),
+                recognition.finger_states,
+                strict=False,
+            )
+        )
+        lines.extend(
+            [
+                f"Recognition: {recognition.mode} | model loaded: {loaded} | "
+                f"hand: {'yes' if recognition.hand_detected else 'no'}",
+                f"Fingers: {fingers or 'n/a'} | openness {recognition.openness_score:.2f}",
+                f"Deterministic: {recognition.deterministic_gesture} | "
+                f"ML: {recognition.ml_gesture}",
+                f"ML raw/stable: {recognition.raw_label} / {recognition.stable_label} | "
+                f"confidence {recognition.confidence:.0%}",
+                f"Final: {recognition.final_gesture} | stability "
+                f"{recognition.stability_frames} | action {recognition.mapped_action}",
+            ]
+        )
+        if recognition.rejection_reason:
+            lines.append(f"ML rejection: {recognition.rejection_reason}")
     if settings.show_raw_angle:
         raw = "n/a" if steering.raw_angle_degrees is None else f"{steering.raw_angle_degrees:+.1f}°"
         calibrated = (
@@ -135,6 +162,7 @@ class OverlayRenderer:
         roles: SteeringHands | None = None,
         camera: CameraDiagnostics | None = None,
         recommendation: str | None = None,
+        recognition: RecognitionDiagnostics | None = None,
     ) -> Any:
         """Annotate the full-resolution frame without recalculating commands."""
         del active_keys, recording, calibrated
@@ -160,6 +188,7 @@ class OverlayRenderer:
                     camera,
                     self.settings,
                     recommendation,
+                    recognition,
                 ),
                 dry_run,
                 self.settings.panel_alpha,

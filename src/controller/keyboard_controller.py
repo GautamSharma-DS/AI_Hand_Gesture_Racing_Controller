@@ -37,7 +37,7 @@ class KeyboardController:
         if not self.dry_run:
             assert self.backend is not None
             self.backend.press(self.resolver(normalized))
-        LOGGER.debug("%s press %s", "DRY-RUN" if self.dry_run else "Keyboard", normalized)
+        LOGGER.info("%s press %s", "DRY-RUN" if self.dry_run else "Keyboard", normalized)
         self.active_keys.add(normalized)
 
     def release(self, name: str) -> None:
@@ -51,6 +51,7 @@ class KeyboardController:
                 self.backend.release(self.resolver(normalized))
         finally:
             self.active_keys.discard(normalized)
+            LOGGER.info("%s release %s", "DRY-RUN" if self.dry_run else "Keyboard", normalized)
 
     def set_active(self, names: set[str]) -> None:
         """Apply an exact desired active-key set, releasing first."""

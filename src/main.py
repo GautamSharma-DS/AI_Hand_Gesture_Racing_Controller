@@ -25,7 +25,14 @@ from src.controller import CommandManager, KeyboardController
 from src.controller.emergency_stop import is_stop_key, preview_window_closed
 from src.exceptions import ApplicationError, RecordingError
 from src.game_profiles import GameManager, load_profile
-from src.gesture import Command
+from src.gesture import (
+    Command,
+    DeterministicGesture,
+    HybridGestureConfig,
+    HybridGesturePolicy,
+    LandmarkGestureClassifier,
+    LandmarkGestureConfig,
+)
 from src.gesture.accelerator_detector import AcceleratorDetector
 from src.gesture.auxiliary_gesture_detector import AuxiliaryGestureDetector
 from src.gesture.brake_detector import BrakeDetector
@@ -35,6 +42,14 @@ from src.gesture.steering_profiles import load_steering_profiles
 from src.hand_tracking.hand_detector import HandDetector
 from src.hand_tracking.landmark_extractor import LandmarkExtractor
 from src.hand_tracking.role_tracker import HandRoleTracker
+from src.ml import (
+    GestureActionMapping,
+    GestureInferenceEngine,
+    RecognitionDiagnostics,
+    resolve_mapped_actions,
+    resolve_model_path,
+    select_pedal_command,
+)
 from src.performance import PerformanceMonitor, PerformanceSnapshot, SessionStatistics
 from src.recording import ScreenshotManager, SessionRecorder, VideoRecorder
 from src.recording.replay import replay_session
@@ -268,6 +283,97 @@ class RacingControllerApplication:
                 float(auxiliary_cfg["pinch_distance"]),
                 float(auxiliary_cfg["open_hand_distance"]),
             )
+            ml_cfg = cfg.get("machine_learning", {})
+            ml_engine = None
+            ml_mapping = GestureActionMapping()
+            ml_requested = bool(ml_cfg.get("enabled", False))
+            fallback_to_rules = bool(ml_cfg.get("fallback_to_rule_based", True))
+            model_path = resolve_model_path(Path(str(ml_cfg.get("model_path", ""))))
+            metadata_path = resolve_model_path(Path(str(ml_cfg.get("metadata_path", ""))))
+            mapping_path = resolve_model_path(Path(str(ml_cfg.get("action_mapping", ""))))
+            LOGGER.info(
+                "Resolved ML config: enabled=%s model=%s metadata=%s mapping=%s "
+                "threshold=%.2f smoothing_window=%d fallback_to_rules=%s",
+                ml_requested,
+                model_path,
+                metadata_path,
+                mapping_path,
+                float(ml_cfg.get("confidence_threshold", 0.55)),
+                int(ml_cfg.get("smoothing_window", 3)),
+                fallback_to_rules,
+            )
+            ml_mapping = GestureActionMapping.load(mapping_path)
+            LOGGER.info(
+                "Gesture action mapping loaded from %s: open_palm=%s closed_fist=%s",
+                mapping_path,
+                sorted(command.value for command in ml_mapping.commands_for("open_palm")),
+                sorted(command.value for command in ml_mapping.commands_for("closed_fist")),
+            )
+            if ml_requested:
+                try:
+                    ml_engine = GestureInferenceEngine(
+                        model_path=model_path,
+                        metadata_path=metadata_path,
+                        confidence_threshold=float(ml_cfg["confidence_threshold"]),
+                        smoothing_window=int(ml_cfg["smoothing_window"]),
+                    )
+                    LOGGER.info(
+                        "ML model loaded: path=%s algorithm=%s labels=%s features=%d",
+                        ml_engine.model_path,
+                        ml_engine.algorithm,
+                        ml_engine.classes,
+                        ml_engine.extractor.feature_count,
+                    )
+                except Exception as exc:
+                    LOGGER.exception("ML startup failed: %s", exc)
+                    if not fallback_to_rules:
+                        raise ApplicationError(
+                            f"ML mode requested but startup failed: {exc}"
+                        ) from exc
+            ml_active = ml_engine is not None
+            hybrid_cfg = cfg["gestures"].get("hybrid", {})
+            hybrid_active = bool(hybrid_cfg.get("enabled", True))
+            landmark_classifier = LandmarkGestureClassifier(
+                LandmarkGestureConfig(
+                    **{
+                        key: hybrid_cfg[key]
+                        for key in (
+                            "extension_angle_degrees",
+                            "fold_angle_degrees",
+                            "extended_tip_distance",
+                            "folded_tip_distance",
+                            "open_openness_threshold",
+                            "closed_openness_threshold",
+                            "open_extended_fingers",
+                            "closed_folded_fingers",
+                            "open_max_folded_fingers",
+                            "closed_max_extended_fingers",
+                            "open_exit_extended_fingers",
+                            "closed_exit_folded_fingers",
+                            "open_exit_openness_threshold",
+                            "closed_exit_openness_threshold",
+                        )
+                    }
+                )
+            )
+            hybrid_policy = HybridGesturePolicy(
+                HybridGestureConfig(
+                    **{
+                        key: hybrid_cfg[key]
+                        for key in (
+                            "clear_gesture_frames",
+                            "ml_gesture_frames",
+                            "ambiguous_release_frames",
+                            "hand_lost_release_frames",
+                            "action_switch_frames",
+                        )
+                    }
+                )
+            )
+            recognition = RecognitionDiagnostics(
+                "Hybrid" if hybrid_active else "Rule-based", ml_active
+            )
+            last_recognition_log: tuple[str, str, str | None] | None = None
             pedal_stabilizer = CommandStabilizer(
                 int(cfg["smoothing"].get("pedal_stable_frames", 3)), Command.IDLE
             )
@@ -356,13 +462,117 @@ class RacingControllerApplication:
                 stage_started = time.perf_counter()
                 steering = steering_detector.detect(steering_hands)
                 steering_command = steering.command
-                pedal = pedal_stabilizer.update(gesture_detector.detect_pedal(hands))
-                auxiliary = auxiliary_detector.detect(hands)
+                if hybrid_active:
+                    rule_based_pedal = Command.IDLE
+                    auxiliary: set[Command] = set()
+                else:
+                    rule_based_pedal = pedal_stabilizer.update(gesture_detector.detect_pedal(hands))
+                    auxiliary = auxiliary_detector.detect(hands)
+                pedal = select_pedal_command(hybrid_active, Command.IDLE, rule_based_pedal)
+                if hybrid_active and hands.hands:
+                    preferred = hands.by_handedness(str(ml_cfg.get("inference_hand", "right")))
+                    inference_hand = preferred or hands.hands[0]
+                    landmark_result = landmark_classifier.classify(inference_hand)
+                    prediction = None
+                    ml_gesture = None
+                    if (
+                        landmark_result.gesture is DeterministicGesture.AMBIGUOUS
+                        and ml_active
+                        and ml_engine
+                    ):
+                        prediction = ml_engine.predict(inference_hand)
+                        ml_gesture = prediction.label if prediction.known else None
+                    elif ml_engine:
+                        ml_engine.reset()
+                    decision = hybrid_policy.update(
+                        landmark_result.gesture,
+                        ml_gesture,
+                        True,
+                        landmark_result.supporting_gesture,
+                    )
+                    mapped = ml_mapping.commands_for(decision.final_gesture)
+                    resolved_actions = resolve_mapped_actions(mapped)
+                    pedal = select_pedal_command(True, resolved_actions.pedal, rule_based_pedal)
+                    if resolved_actions.steering:
+                        steering_command = resolved_actions.steering
+                    auxiliary |= set(resolved_actions.auxiliary)
+                    mapped_name = (
+                        ",".join(sorted(command.value for command in mapped)) if mapped else "idle"
+                    )
+                    recognition = RecognitionDiagnostics(
+                        "Hybrid",
+                        ml_active,
+                        prediction.raw_label if prediction else "not_used",
+                        prediction.label if prediction else "not_used",
+                        prediction.confidence if prediction else 1.0,
+                        mapped_name,
+                        decision.reason,
+                        True,
+                        landmark_result.finger_states,
+                        landmark_result.openness_score,
+                        landmark_result.gesture.value,
+                        ml_gesture or "none",
+                        decision.final_gesture,
+                        decision.stability_frames,
+                    )
+                    log_state = (
+                        landmark_result.gesture.value,
+                        f"{decision.final_gesture}:{mapped_name}",
+                        decision.reason,
+                    )
+                    if log_state != last_recognition_log:
+                        LOGGER.info(
+                            "Hybrid gesture deterministic=%s openness=%.2f fingers=%s "
+                            "ml=%s final=%s stability=%d mapped=%s reason=%s",
+                            landmark_result.gesture.value,
+                            landmark_result.openness_score,
+                            landmark_result.finger_states,
+                            ml_gesture or "none",
+                            decision.final_gesture,
+                            decision.stability_frames,
+                            mapped_name,
+                            decision.reason,
+                        )
+                        last_recognition_log = log_state
+                elif hybrid_active:
+                    if ml_engine:
+                        ml_engine.reset()
+                    decision = hybrid_policy.update(
+                        DeterministicGesture.AMBIGUOUS,
+                        None,
+                        False,
+                    )
+                    mapped = ml_mapping.commands_for(decision.final_gesture)
+                    resolved_actions = resolve_mapped_actions(mapped)
+                    pedal = resolved_actions.pedal
+                    recognition = RecognitionDiagnostics(
+                        "Hybrid",
+                        ml_active,
+                        mapped_action=(
+                            ",".join(sorted(command.value for command in mapped))
+                            if mapped
+                            else "idle"
+                        ),
+                        rejection_reason=decision.reason,
+                        hand_detected=False,
+                        deterministic_gesture="no_hand",
+                        final_gesture=decision.final_gesture,
+                        stability_frames=decision.stability_frames,
+                    )
+                    last_recognition_log = None
                 if Command.RESET_CALIBRATION in auxiliary:
                     steering_detector.neutral_angle = 0.0
                     auxiliary.discard(Command.RESET_CALIBRATION)
                     LOGGER.info("Gesture reset neutral calibration to zero")
-                manager.apply(steering_command, pedal, steering.valid, auxiliary=auxiliary)
+                control_tracking_visible = steering.valid or (
+                    hybrid_active and (bool(hands.hands) or decision.final_gesture != "idle")
+                )
+                manager.apply(
+                    steering_command,
+                    pedal,
+                    control_tracking_visible,
+                    auxiliary=auxiliary,
+                )
                 steering_seconds = time.perf_counter() - stage_started
                 stage_started = time.perf_counter()
                 rendered = renderer.render(
@@ -378,6 +588,7 @@ class RacingControllerApplication:
                     steering_hands,
                     camera.diagnostics,
                     camera_recommendation.message if camera_recommendation else None,
+                    recognition,
                 )
                 render_seconds = time.perf_counter() - stage_started
                 metrics = monitor.update(

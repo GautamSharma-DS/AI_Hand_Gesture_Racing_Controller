@@ -74,3 +74,32 @@ def validate_config(config: dict[str, Any]) -> None:
         raise ConfigurationError("accessibility.steering_mode is invalid")
     if config["accessibility"]["handed_mode"] not in {"any", "left", "right"}:
         raise ConfigurationError("accessibility.handed_mode is invalid")
+    hybrid = config["gestures"].get("hybrid", {})
+    if hybrid:
+        if not 90 <= float(hybrid["extension_angle_degrees"]) <= 180:
+            raise ConfigurationError("hybrid extension angle must be in [90, 180]")
+        if not 0 < float(hybrid["folded_tip_distance"]) < float(hybrid["extended_tip_distance"]):
+            raise ConfigurationError("hybrid folded distance must be below extended distance")
+        for key in (
+            "clear_gesture_frames",
+            "ml_gesture_frames",
+            "action_switch_frames",
+            "ambiguous_release_frames",
+            "hand_lost_release_frames",
+        ):
+            if int(hybrid[key]) < 1:
+                raise ConfigurationError(f"gestures.hybrid.{key} must be positive")
+    machine_learning = config.get("machine_learning", {})
+    threshold = float(machine_learning.get("confidence_threshold", 0.65))
+    if not 0 <= threshold <= 1:
+        raise ConfigurationError("machine_learning.confidence_threshold must be in [0, 1]")
+    if int(machine_learning.get("smoothing_window", 5)) < 1:
+        raise ConfigurationError("machine_learning.smoothing_window must be positive")
+    if float(machine_learning.get("dataset_capture_interval_seconds", 0.9)) < 0.1:
+        raise ConfigurationError(
+            "machine_learning.dataset_capture_interval_seconds must be at least 0.1"
+        )
+    if float(machine_learning.get("dataset_minimum_feature_distance", 0.015)) < 0:
+        raise ConfigurationError(
+            "machine_learning.dataset_minimum_feature_distance cannot be negative"
+        )

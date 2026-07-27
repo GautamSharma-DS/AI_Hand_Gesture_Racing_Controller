@@ -10,19 +10,96 @@ THEMES: dict[str, dict[str, str]] = {
 
 
 def stylesheet(theme_name: str) -> str:
-    """Return a complete Qt stylesheet for a named theme."""
+    """Return a syntactically valid, contrast-safe Qt stylesheet."""
     theme = THEMES[theme_name]
-    return (
-        f"QWidget {{ background: {theme['background']}; color: {theme['text']}; "
-        "font-family: 'Segoe UI'; }}"
-        f"QTabWidget::pane, QGroupBox, QPlainTextEdit {{ background: {theme['panel']}; "
-        "border: 1px solid #3a3f4b; border-radius: 8px; }}"
-        f"QPushButton {{ background: {theme['accent']}; color: #101216; border: 0; "
-        "border-radius: 6px; padding: 8px 14px; font-weight: 600; }}"
-        "QPushButton:disabled { background: #555b65; }"
-        f"QComboBox, QSpinBox, QDoubleSpinBox, QLineEdit {{ background: {theme['panel']}; "
-        "border: 1px solid #555b65; border-radius: 5px; padding: 6px; }}"
-        "QSlider::groove:horizontal { height: 6px; background: #454b56; }"
-        f"QSlider::handle:horizontal {{ width: 16px; background: {theme['accent']}; "
-        "margin: -5px 0; border-radius: 8px; }"
-    )
+    background = theme["background"]
+    panel = theme["panel"]
+    text = theme["text"]
+    accent = theme["accent"]
+    return f"""
+QWidget {{
+    background-color: {background};
+    color: {text};
+    font-family: "Segoe UI";
+}}
+QMainWindow, QTabWidget::pane {{
+    background-color: {background};
+}}
+QLabel, QCheckBox, QRadioButton, QGroupBox {{
+    color: {text};
+    background-color: transparent;
+}}
+QTabWidget::pane {{
+    border: 1px solid #3a3f4b;
+}}
+QTabBar::tab {{
+    background-color: {panel};
+    color: {text};
+    border: 1px solid #3a3f4b;
+    padding: 8px 12px;
+}}
+QTabBar::tab:selected {{
+    background-color: {accent};
+    color: #101216;
+}}
+QGroupBox, QFrame#card {{
+    background-color: {panel};
+    border: 1px solid #3a3f4b;
+    border-radius: 8px;
+    margin-top: 8px;
+    padding: 8px;
+}}
+QPushButton {{
+    background-color: {accent};
+    color: #101216;
+    border: none;
+    border-radius: 6px;
+    padding: 8px 14px;
+    font-weight: bold;
+}}
+QPushButton:hover {{
+    border: 1px solid {text};
+}}
+QPushButton:disabled {{
+    background-color: #555b65;
+    color: #d8dbe0;
+}}
+QComboBox, QSpinBox, QDoubleSpinBox, QLineEdit, QPlainTextEdit,
+QTextEdit, QListView, QTreeView, QTableView, QTableWidget {{
+    background-color: {panel};
+    color: {text};
+    border: 1px solid #555b65;
+    border-radius: 5px;
+    padding: 6px;
+    selection-background-color: {accent};
+    selection-color: #101216;
+}}
+QComboBox QAbstractItemView {{
+    background-color: {panel};
+    color: {text};
+    selection-background-color: {accent};
+    selection-color: #101216;
+}}
+QHeaderView::section {{
+    background-color: {panel};
+    color: {text};
+    border: 1px solid #555b65;
+    padding: 6px;
+}}
+QToolTip {{
+    background-color: {panel};
+    color: {text};
+    border: 1px solid {accent};
+}}
+QSlider::groove:horizontal {{
+    height: 6px;
+    background-color: #454b56;
+    border-radius: 3px;
+}}
+QSlider::handle:horizontal {{
+    width: 16px;
+    background-color: {accent};
+    margin: -5px 0;
+    border-radius: 8px;
+}}
+"""

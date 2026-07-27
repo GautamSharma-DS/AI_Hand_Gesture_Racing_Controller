@@ -20,10 +20,12 @@ def _qt() -> dict[str, Any]:
             QComboBox,
             QHBoxLayout,
             QLabel,
+            QLineEdit,
             QMainWindow,
             QPlainTextEdit,
             QPushButton,
             QSlider,
+            QSpinBox,
             QTabWidget,
             QVBoxLayout,
             QWidget,
@@ -39,8 +41,10 @@ def _qt() -> dict[str, Any]:
         "QHBoxLayout": QHBoxLayout,
         "QLabel": QLabel,
         "QMainWindow": QMainWindow,
+        "QLineEdit": QLineEdit,
         "QPlainTextEdit": QPlainTextEdit,
         "QPushButton": QPushButton,
+        "QSpinBox": QSpinBox,
         "QSlider": QSlider,
         "QTabWidget": QTabWidget,
         "QVBoxLayout": QVBoxLayout,
@@ -56,6 +60,7 @@ def run_gui(config_path: Path = Path("config/default_config.yaml")) -> int:
     QVBoxLayout, QHBoxLayout = qt["QVBoxLayout"], qt["QHBoxLayout"]
     QLabel, QPushButton, QComboBox = qt["QLabel"], qt["QPushButton"], qt["QComboBox"]
     QPlainTextEdit, QSlider = qt["QPlainTextEdit"], qt["QSlider"]
+    QLineEdit, QSpinBox = qt["QLineEdit"], qt["QSpinBox"]
     QThread, Signal = qt["QThread"], qt["Signal"]
 
     settings = RuntimeSettings()
@@ -112,6 +117,11 @@ def run_gui(config_path: Path = Path("config/default_config.yaml")) -> int:
                 "Game Selection",
                 "Performance",
                 "Session Replay",
+                "Dataset Recorder",
+                "Model Training",
+                "Model Evaluation",
+                "Action Mapping",
+                "Model Status",
                 "Logs",
                 "Configuration",
                 "Themes",
@@ -160,6 +170,69 @@ def run_gui(config_path: Path = Path("config/default_config.yaml")) -> int:
                         "Replay controls: pause, step, speed, and seek use the " "replay backend."
                     )
                 )
+            elif name == "Dataset Recorder":
+                label = QLineEdit()
+                label.setPlaceholderText("Gesture label (for example open_palm)")
+                count = QSpinBox()
+                count.setRange(10, 10000)
+                count.setValue(100)
+                record = QPushButton("Open Webcam Recorder")
+                record.clicked.connect(
+                    lambda: self._launch_tool(
+                        "scripts/record_gesture_dataset.py",
+                        [label.text().strip(), "--sample-count", str(count.value())],
+                    )
+                )
+                layout.addWidget(label)
+                layout.addWidget(count)
+                layout.addWidget(record)
+            elif name == "Model Training":
+                train = QPushButton("Train and Evaluate Models")
+                train.clicked.connect(
+                    lambda: self._launch_tool("scripts/train_gesture_model.py", [])
+                )
+                layout.addWidget(train)
+            elif name in {"Model Evaluation", "Model Status"}:
+                artifact = (
+                    Path("models/trained/gesture_model.evaluation.json")
+                    if name == "Model Evaluation"
+                    else Path("models/trained/gesture_model.metadata.json")
+                )
+                view = QPlainTextEdit()
+                view.setReadOnly(True)
+                refresh = QPushButton("Refresh")
+                refresh.clicked.connect(
+                    lambda: view.setPlainText(
+                        artifact.read_text(encoding="utf-8")
+                        if artifact.exists()
+                        else "No trained model artifact is available."
+                    )
+                )
+                layout.addWidget(refresh)
+                layout.addWidget(view)
+            elif name == "Action Mapping":
+                mapping_path = Path("config/gesture_actions.yaml")
+                layout.addWidget(
+                    QLabel("Locked pedals: CLOSED FIST = ACCELERATE | OPEN PALM = BRAKE")
+                )
+                editor = QPlainTextEdit()
+                if mapping_path.exists():
+                    editor.setPlainText(mapping_path.read_text(encoding="utf-8"))
+                save = QPushButton("Validate and Save Mapping")
+
+                def save_mapping() -> None:
+                    try:
+                        import yaml
+
+                        yaml.safe_load(editor.toPlainText())
+                        mapping_path.write_text(editor.toPlainText(), encoding="utf-8")
+                        self.logs.appendPlainText("Saved gesture action mapping.")
+                    except (OSError, ValueError, yaml.YAMLError) as exc:
+                        self.logs.appendPlainText(f"Mapping was not saved: {exc}")
+
+                save.clicked.connect(save_mapping)
+                layout.addWidget(editor)
+                layout.addWidget(save)
             elif name == "Themes":
                 combo = QComboBox()
                 combo.addItems(list(THEMES))
@@ -180,6 +253,14 @@ def run_gui(config_path: Path = Path("config/default_config.yaml")) -> int:
                 layout.addWidget(QLabel("Settings update the shared runtime configuration bus."))
             layout.addStretch()
             return page
+
+        def _launch_tool(self, script: str, arguments: list[str]) -> None:
+            if not arguments or arguments[0]:
+                import subprocess
+
+                subprocess.Popen([sys.executable, script, *arguments])
+            else:
+                self.logs.appendPlainText("Enter a gesture label before recording.")
 
         def _start(self) -> None:
             if self.worker and self.worker.isRunning():

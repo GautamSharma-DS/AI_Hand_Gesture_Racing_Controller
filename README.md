@@ -264,3 +264,69 @@ shutdown path invokes release-all.
 
 Future enhancements are listed separately in [future scope](docs/future_scope.md).
 Licensed under the [MIT License](LICENSE).
+# Machine-learning gesture engine
+
+The locked basic pedal mapping is **closed fist → accelerate** and
+**open palm → brake**. Clear landmark gestures act on the first processed frame;
+ML is reserved for genuinely ambiguous poses.
+
+Version 5 adds an optional, local machine-learning path for discrete hand gestures. The
+existing two-hand steering geometry, calibration, camera management, recording, replay,
+game plugins, and rule-based gesture detector remain available. ML inference is disabled
+by default and automatically falls back to the rule-based detector if model artifacts are
+missing or incompatible.
+
+The processing path is:
+
+```text
+Camera -> MediaPipe landmarks -> normalized geometric features
+       -> trained classifier -> confidence gate -> temporal vote
+       -> editable action mapping -> existing CommandManager
+```
+
+Features use 21 relative landmark coordinates plus finger joint angles, fingertip
+distances, extension states, hand openness, palm orientation, and wrist orientation.
+Translation, hand scale, and in-plane rotation are normalized before inference.
+
+## Dataset and training
+
+Record one gesture class at a time (show exactly one hand):
+
+```powershell
+python scripts/record_gesture_dataset.py open_palm --sample-count 100
+python scripts/record_gesture_dataset.py closed_fist --sample-count 100
+```
+
+The recorder counts down, draws landmarks, captures automatically, rejects duplicate
+feature rows, validates the requested sample count, and exits safely with Q, Esc, or
+Ctrl+C. Use `--export data/exports/my_dataset` to create a dataset manifest and checksum.
+
+Train and evaluate all supported classifiers:
+
+```powershell
+python scripts/train_gesture_model.py
+```
+
+Training uses a deterministic stratified holdout, cross-validation, and bounded
+hyperparameter searches for Random Forest, SVM, KNN, and Logistic Regression. It writes
+the selected model, reproducibility metadata, accuracy/precision/recall/F1,
+classification report, and confusion matrix under `models/trained/`.
+
+Enable inference only after reviewing evaluation output:
+
+```yaml
+machine_learning:
+  enabled: true
+  confidence_threshold: 0.65
+  smoothing_window: 5
+```
+
+Edit `config/gesture_actions.yaml` to bind labels to abstract game commands. Mappings
+continue through the existing game profile, conflict handling, dry-run protection, and
+emergency key release. All training and inference remain on the local machine; no images,
+features, or metrics are transmitted.
+
+For reliable results, collect each class under varied lighting, hand positions, distances,
+and backgrounds while keeping class counts balanced. A high validation score on samples
+from one recording session does not guarantee generalization to a different user or
+camera. See [the ML gesture guide](docs/ml_gestures.md) for dataset and tuning details.

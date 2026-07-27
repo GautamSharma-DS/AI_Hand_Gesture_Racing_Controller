@@ -100,6 +100,27 @@ gestures:
       reset_calibration: false
     pinch_distance: 0.055
     open_hand_distance: 0.22
+  hybrid:
+    enabled: true
+    extension_angle_degrees: 115.0
+    fold_angle_degrees: 95.0
+    extended_tip_distance: 0.90
+    folded_tip_distance: 0.75
+    open_openness_threshold: 0.85
+    closed_openness_threshold: 0.80
+    open_extended_fingers: 3
+    closed_folded_fingers: 3
+    open_max_folded_fingers: 1
+    closed_max_extended_fingers: 1
+    open_exit_extended_fingers: 3
+    closed_exit_folded_fingers: 3
+    open_exit_openness_threshold: 0.82
+    closed_exit_openness_threshold: 0.90
+    clear_gesture_frames: 1
+    ml_gesture_frames: 3
+    ambiguous_release_frames: 3
+    hand_lost_release_frames: 3
+    action_switch_frames: 1
 accessibility:
   handed_mode: any
   steering_mode: two_hand
@@ -145,6 +166,18 @@ diagnostics:
   enabled: true
   camera_recommendation_interval_frames: 60
   performance_window: 20
+machine_learning:
+  enabled: true
+  fallback_to_rule_based: true
+  model_path: models/trained/gesture_model.joblib
+  metadata_path: models/trained/gesture_model.metadata.json
+  dataset_path: data/processed/gestures.jsonl
+  action_mapping: config/gesture_actions.yaml
+  confidence_threshold: 0.55
+  smoothing_window: 3
+  inference_hand: right
+  dataset_capture_interval_seconds: 0.9
+  dataset_minimum_feature_distance: 0.015
 session_reports:
   enabled: true
   output_directory: output/reports
