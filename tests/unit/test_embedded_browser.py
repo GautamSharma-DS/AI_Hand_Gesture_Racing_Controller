@@ -43,6 +43,31 @@ def test_missing_webview2_without_fallback_is_unavailable() -> None:
     assert unavailable.engine == "unavailable"
 
 
+def test_missing_webview2_runtime_reports_reason_and_uses_external(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from src.game_integration import browser_factory
+
+    monkeypatch.setattr(browser_factory.importlib.util, "find_spec", lambda _name: object())
+    monkeypatch.setattr(browser_factory, "webview2_runtime_path", lambda: None)
+
+    assert browser_factory.webview2_unavailable_reason() == (
+        "Microsoft WebView2 Runtime is not installed"
+    )
+    selected = browser_factory.select_browser_engine(
+        "auto",
+        "webview2",
+        "",
+        False,
+        False,
+        True,
+    )
+    assert selected == BrowserSelection(
+        "external",
+        "Microsoft WebView2 Runtime is not installed",
+    )
+
+
 def test_browser_state_diagnostics_are_complete(tmp_path: Path) -> None:
     state = BrowserState(
         requested_mode="auto",
