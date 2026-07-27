@@ -124,5 +124,23 @@ def validate_config(config: dict[str, Any]) -> None:
     parsed_url = urlparse(game_url)
     if parsed_url.scheme not in {"http", "https"} or not parsed_url.netloc:
         raise ConfigurationError("game.launch_url must be an HTTP(S) URL")
-    if game.get("integration_mode", "auto") not in {"auto", "external", "embedded"}:
+    if game.get("integration_mode", "auto") not in {
+        "auto",
+        "embedded",
+        "qt_webengine",
+        "webview2",
+        "external",
+    }:
         raise ConfigurationError("game.integration_mode is invalid")
+    if game.get("preferred_embedded_engine", "qt_webengine") not in {
+        "qt_webengine",
+        "webview2",
+    }:
+        raise ConfigurationError("game.preferred_embedded_engine is invalid")
+    for key in (
+        "external_fallback_enabled",
+        "remember_browser_session",
+        "allow_fullscreen",
+    ):
+        if not isinstance(game.get(key, True), bool):
+            raise ConfigurationError(f"game.{key} must be boolean")

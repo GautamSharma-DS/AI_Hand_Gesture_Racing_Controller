@@ -31,9 +31,11 @@ The Qt bridge is deliberately bounded to one pending frame. Do not replace it wi
 unbounded queue. `bgr_frame_to_qimage` validates three-channel BGR input, converts once
 to RGB, and calls `QImage.copy()` to detach from NumPy lifetime.
 
-Browser integration must remain optional and honest. `auto` uses the external browser.
-Do not import Qt WebEngine at module load or add it to packaging unless a real
-WebGL/audio/input/fullscreen acceptance matrix is completed.
+Browser integration remains optional and honest. On Windows, `auto` uses WebView2 and
+falls back externally when the runtime or adapter is missing. Qt WebEngine is not a
+Racing Limits candidate: diagnostic traces prove its distributed build cannot decode
+the game's MP4A buffers. Keep optional browser imports lazy and store browser profiles
+under the per-user application directory.
 
 Run `pytest`, `ruff check .`, `black --check .`, `mypy src`, and compileall before a
 build. Build with:

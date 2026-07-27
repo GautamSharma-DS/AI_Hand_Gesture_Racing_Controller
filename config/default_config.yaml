@@ -181,6 +181,10 @@ ui:
 game:
   launch_url: "https://www.crazygames.com/game/racing-limits"
   integration_mode: auto
+  preferred_embedded_engine: webview2
+  external_fallback_enabled: true
+  remember_browser_session: true
+  allow_fullscreen: true
   preferred_browser: system
   arrange_windows_on_launch: true
   window_title_hint: Racing Limits

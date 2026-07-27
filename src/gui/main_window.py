@@ -10,16 +10,25 @@ from typing import Any
 from src import __version__
 from src.diagnostics import export_diagnostics
 from src.game_integration import (
+    BrowserState,
     BrowserWorkspaceManager,
-    select_integration_mode,
-    webengine_available,
+    create_embedded_browser,
+    qt_webengine_available,
+    qt_webengine_version,
+    select_browser_engine,
+    webview2_runtime_available,
+    webview2_runtime_version,
 )
 from src.game_profiles import GameManager
 from src.main import RacingControllerApplication, load_runtime_config
 from src.ml import GestureActionMapping
 from src.utils.file_handler import atomic_write_text
 from src.utils.logger import configure_logging, log_directory
-from src.utils.resources import editable_config_path, resource_path
+from src.utils.resources import (
+    editable_config_path,
+    resource_path,
+    user_config_directory,
+)
 from src.utils.runtime_settings import RuntimeSettings
 from src.utils.user_settings import UserSettingsStore
 
@@ -31,7 +40,7 @@ LOGGER = logging.getLogger(__name__)
 def _qt() -> dict[str, Any]:
     """Lazy-load PySide6 so CLI installations remain usable."""
     try:
-        from PySide6.QtCore import QByteArray, Qt, QThread, Signal
+        from PySide6.QtCore import QByteArray, Qt, QThread, QTimer, Signal
         from PySide6.QtWidgets import (
             QApplication,
             QComboBox,
@@ -54,6 +63,7 @@ def _qt() -> dict[str, Any]:
         "Qt": Qt,
         "QByteArray": QByteArray,
         "QThread": QThread,
+        "QTimer": QTimer,
         "Signal": Signal,
         "QApplication": QApplication,
         "QComboBox": QComboBox,
@@ -83,6 +93,7 @@ def run_gui(config_path: Path | None = None) -> int:
     QPlainTextEdit, QSlider = qt["QPlainTextEdit"], qt["QSlider"]
     QLineEdit, QSpinBox = qt["QLineEdit"], qt["QSpinBox"]
     QThread, Signal = qt["QThread"], qt["Signal"]
+    QTimer = qt["QTimer"]
     QMessageBox = qt["QMessageBox"]
     QByteArray = qt["QByteArray"]
     PremiumDashboard = __import__(
@@ -202,8 +213,28 @@ def run_gui(config_path: Path | None = None) -> int:
             self.workspace = BrowserWorkspaceManager(
                 str(game["launch_url"]), str(game["window_title_hint"])
             )
-            self.integration_decision = select_integration_mode(
-                str(game["integration_mode"]), webengine_available()
+            self.browser: Any | None = None
+            self.browser_fullscreen_active = False
+            self.browser_selection = select_browser_engine(
+                str(game["integration_mode"]),
+                str(game["preferred_embedded_engine"]),
+                (
+                    user_settings.last_working_browser_engine
+                    if user_settings.last_working_browser_engine == "webview2"
+                    else ""
+                ),
+                qt_webengine_available(),
+                webview2_runtime_available(),
+                bool(game["external_fallback_enabled"]),
+            )
+            self.browser_state = BrowserState(
+                requested_mode=str(game["integration_mode"]),
+                selected_engine=self.browser_selection.engine,
+                fallback_reason=(
+                    self.browser_selection.reason
+                    if self.browser_selection.engine in {"external", "unavailable"}
+                    else ""
+                ),
             )
             tabs = QTabWidget()
             self.setCentralWidget(tabs)
@@ -211,7 +242,7 @@ def run_gui(config_path: Path | None = None) -> int:
             self.logs.setReadOnly(True)
             self.controller_status = QLabel("Controller: STOPPED")
             self.dashboard = PremiumDashboard(user_settings.layout_mode)
-            self.logs.appendPlainText(self.integration_decision.reason)
+            self.logs.appendPlainText(self.browser_selection.reason)
             tabs.addTab(self.dashboard, "Dashboard")
             self.dashboard.start_test_requested.connect(lambda: self._start(True))
             self.dashboard.start_live_requested.connect(self._start_live)
@@ -221,6 +252,13 @@ def run_gui(config_path: Path | None = None) -> int:
             self.dashboard.arrange_windows_requested.connect(self._arrange_windows)
             self.dashboard.focus_game_requested.connect(self._focus_game)
             self.dashboard.restore_dashboard_requested.connect(self._restore_dashboard)
+            self.dashboard.browser_back_requested.connect(self._browser_back)
+            self.dashboard.browser_forward_requested.connect(self._browser_forward)
+            self.dashboard.browser_reload_requested.connect(self._browser_reload)
+            self.dashboard.browser_fullscreen_requested.connect(
+                lambda: self._browser_fullscreen(not self.browser_fullscreen_active)
+            )
+            self.dashboard.retry_embedded_requested.connect(self._initialize_browser)
             self.dashboard.layout_changed.connect(self._save_layout)
             for name in (
                 "Camera",
@@ -240,6 +278,7 @@ def run_gui(config_path: Path | None = None) -> int:
                 "About",
             ):
                 tabs.addTab(self._page(name), name)
+            tabs.currentChanged.connect(self._tab_changed)
             if user_settings.window_geometry:
                 self.restoreGeometry(
                     QByteArray.fromBase64(user_settings.window_geometry.encode("ascii"))
@@ -485,6 +524,84 @@ def run_gui(config_path: Path | None = None) -> int:
             self.dashboard.game_status.setText(display_status)
             self.logs.appendPlainText(status)
 
+        def _initialize_browser(self) -> None:
+            if self.browser:
+                self.browser.load_url(self.workspace.game_url)
+                return
+            if self.browser_selection.engine not in {"qt_webengine", "webview2"}:
+                self.dashboard.show_browser_error(self.browser_selection.reason)
+                return
+            try:
+                self.browser = create_embedded_browser(
+                    self.browser_selection,
+                    self.dashboard.browser_host,
+                    str(ui_config["game"]["integration_mode"]),
+                    user_config_directory() / "browser" / self.browser_selection.engine,
+                    bool(ui_config["game"]["allow_fullscreen"]),
+                )
+                self.browser.state_changed.connect(self._browser_state_changed)
+                self.browser.navigation_started.connect(self._browser_navigation_started)
+                self.browser.fullscreen_requested.connect(self._browser_fullscreen)
+                self.browser.crashed.connect(self._browser_crashed)
+                self.dashboard.set_browser_widget(self.browser.widget, self.browser.engine_name())
+                self.browser.load_url(self.workspace.game_url)
+            except (ImportError, OSError, RuntimeError) as exc:
+                LOGGER.exception("Embedded browser initialization failed")
+                self.browser_state.last_error = str(exc)
+                self.browser_state.fallback_reason = str(exc)
+                self.dashboard.show_browser_error(str(exc))
+                self.logs.appendPlainText(f"Embedded browser unavailable: {exc}")
+
+        def _browser_state_changed(self, state: BrowserState) -> None:
+            self.browser_state = state
+            self.dashboard.update_browser_state(state)
+
+        def _browser_navigation_started(self, _url: str) -> None:
+            self._release_for_browser_event("browser navigation")
+
+        def _browser_back(self) -> None:
+            if self.browser:
+                self.browser.go_back()
+
+        def _browser_forward(self) -> None:
+            if self.browser:
+                self.browser.go_forward()
+
+        def _browser_reload(self) -> None:
+            self._release_for_browser_event("browser reload")
+            if self.browser:
+                self.browser.reload()
+
+        def _browser_fullscreen(self, enabled: bool) -> None:
+            if not bool(ui_config["game"]["allow_fullscreen"]):
+                return
+            if enabled:
+                self.showFullScreen()
+            else:
+                self.showNormal()
+            self.browser_fullscreen_active = enabled
+            if self.browser:
+                self.browser.focus_game()
+
+        def _browser_crashed(self, message: str) -> None:
+            self.logs.appendPlainText(message)
+            self._release_for_browser_event("browser crash", emergency=True)
+            self.dashboard.show_browser_error(message)
+
+        def _release_for_browser_event(self, reason: str, *, emergency: bool = False) -> None:
+            """Stop the controller so its command manager releases every key."""
+            if not self.worker or not self.worker.isRunning():
+                return
+            settings.set("emergency_stop" if emergency else "shutdown_requested", True)
+            self.dashboard.set_controller_mode("EMERGENCY STOP" if emergency else "STOPPING")
+            self.logs.appendPlainText(
+                f"Controller stopped for {reason}; releasing all synthetic keys."
+            )
+
+        def _tab_changed(self, index: int) -> None:
+            if index != 0 and self.worker and self.worker.isRunning():
+                self._release_for_browser_event("Dashboard tab leave")
+
         def _arrange_windows(self) -> None:
             status = self.workspace.arrange(int(self.winId()))
             display_status = (
@@ -496,10 +613,15 @@ def run_gui(config_path: Path | None = None) -> int:
             self.logs.appendPlainText(status)
 
         def _focus_game(self) -> None:
-            status = self.workspace.focus_game()
-            self.dashboard.game_status.setText(
-                "Game focused" if status == "Game focused" else "Window not detected"
-            )
+            if self.browser:
+                self.browser.focus_game()
+                status = "Game focused"
+                self.dashboard.game_status.setText(status)
+            else:
+                status = self.workspace.focus_game()
+                self.dashboard.game_status.setText(
+                    "Game focused" if status == "Game focused" else "Window not detected"
+                )
             self.logs.appendPlainText(status)
 
         def _restore_dashboard(self) -> None:
@@ -545,8 +667,11 @@ def run_gui(config_path: Path | None = None) -> int:
                 runtime_context={
                     "preview_rendering_mode": "integrated_qt",
                     "selected_layout_mode": user_settings.layout_mode,
-                    "game_integration_mode": self.integration_decision.mode,
-                    "embedded_browser_available": webengine_available(),
+                    "game_integration_mode": self.browser_state.requested_mode,
+                    "embedded_browser_available": webview2_runtime_available(),
+                    "qt_webengine_version": qt_webengine_version(),
+                    "webview2_runtime_available": webview2_runtime_available(),
+                    "webview2_runtime_version": webview2_runtime_version(),
                     "external_window_detected": self.workspace.game_handle is not None,
                     "active_game_url": self.workspace.game_url,
                     "application_window_geometry": [
@@ -558,7 +683,8 @@ def run_gui(config_path: Path | None = None) -> int:
                     "qt_pyside_version": PySide6.__version__,
                     "opencv_version": cv2.__version__,
                     "screen_resolution": screen_size,
-                },
+                }
+                | self.browser_state.diagnostics(),
             )
             self.logs.appendPlainText(f"Diagnostics exported to {output}")
 
@@ -568,12 +694,23 @@ def run_gui(config_path: Path | None = None) -> int:
             settings_store.save(user_settings)
             if self.worker:
                 self.worker.wait(3000)
+            self._shutdown_browser()
             event.accept()
+
+        def _shutdown_browser(self) -> None:
+            self._release_for_browser_event("browser shutdown")
+            if self.browser:
+                try:
+                    self.browser.shutdown()
+                except RuntimeError:
+                    LOGGER.exception("Embedded browser shutdown failed")
+                self.browser = None
 
     app = QApplication.instance() or QApplication(sys.argv)
     app.setStyleSheet(stylesheet(user_settings.theme))
     window = MainWindow()
     window.show()
+    QTimer.singleShot(250, window._initialize_browser)
     if not user_settings.first_run_completed:
         QMessageBox.information(
             window,

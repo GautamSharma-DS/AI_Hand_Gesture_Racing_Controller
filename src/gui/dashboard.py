@@ -5,7 +5,7 @@ from typing import Any
 
 def create_dashboard_class() -> type:
     """Create the dashboard lazily so non-GUI commands remain lightweight."""
-    from PySide6.QtCore import Qt, Signal
+    from PySide6.QtCore import Qt, QTimer, Signal
     from PySide6.QtGui import QColor, QPainter, QPen
     from PySide6.QtWidgets import (
         QComboBox,
@@ -13,8 +13,11 @@ def create_dashboard_class() -> type:
         QGridLayout,
         QHBoxLayout,
         QLabel,
+        QProgressBar,
         QPushButton,
+        QSizePolicy,
         QSplitter,
+        QStackedWidget,
         QVBoxLayout,
         QWidget,
     )
@@ -66,10 +69,16 @@ def create_dashboard_class() -> type:
         arrange_windows_requested = Signal()
         focus_game_requested = Signal()
         restore_dashboard_requested = Signal()
+        browser_back_requested = Signal()
+        browser_forward_requested = Signal()
+        browser_reload_requested = Signal()
+        browser_fullscreen_requested = Signal()
+        retry_embedded_requested = Signal()
         layout_changed = Signal(str)
 
         def __init__(self, layout_mode: str = "studio") -> None:
             super().__init__()
+            self._initial_split_applied = False
             root = QVBoxLayout(self)
             root.setContentsMargins(18, 14, 18, 14)
             root.setSpacing(12)
@@ -110,28 +119,94 @@ def create_dashboard_class() -> type:
 
             self.game_card = self._card("GAME WORKSPACE")
             game_layout = self.game_card.layout()
+            browser_toolbar = QHBoxLayout()
+            browser_toolbar.setContentsMargins(0, 0, 0, 0)
+            browser_toolbar.setSpacing(4)
+            for text, signal in (
+                ("Back", self.browser_back_requested),
+                ("Forward", self.browser_forward_requested),
+                ("Reload", self.browser_reload_requested),
+                ("Focus", self.focus_game_requested),
+                ("Fullscreen", self.browser_fullscreen_requested),
+                ("Open External", self.launch_game_requested),
+            ):
+                button = QPushButton(text)
+                button.setObjectName("browserToolButton")
+                button.setMinimumWidth(0)
+                button.setMaximumWidth(90)
+                button.clicked.connect(signal.emit)
+                browser_toolbar.addWidget(button)
+            self.browser_engine = QLabel("Embedded browser not initialized")
+            self.browser_engine.setObjectName("browserEngine")
+            self.browser_engine.setMaximumWidth(120)
+            browser_toolbar.addStretch()
+            browser_toolbar.addWidget(self.browser_engine)
+            game_layout.addLayout(browser_toolbar)
+            self.load_progress = QProgressBar()
+            self.load_progress.setRange(0, 100)
+            self.load_progress.setTextVisible(False)
+            self.load_progress.setMaximumHeight(3)
+            self.load_progress.hide()
+            game_layout.addWidget(self.load_progress)
+
+            self.game_stack = QStackedWidget()
+            self.game_placeholder = QWidget()
+            placeholder_layout = QVBoxLayout(self.game_placeholder)
             game_title = QLabel("Racing Limits")
             game_title.setObjectName("gameTitle")
             game_title.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            self.game_status = QLabel("Ready to launch in external browser")
+            self.game_status = QLabel("Ready to load inside the dashboard")
             self.game_status.setObjectName("gameStatus")
             self.game_status.setAlignment(Qt.AlignmentFlag.AlignCenter)
             self.game_status.setWordWrap(True)
-            game_layout.addStretch()
-            game_layout.addWidget(game_title)
-            game_layout.addWidget(self.game_status)
-            game_layout.addStretch()
-            game_buttons = QGridLayout()
+            launch_embedded = QPushButton("Launch Game")
+            launch_embedded.clicked.connect(self.retry_embedded_requested.emit)
+            placeholder_layout.addStretch()
+            placeholder_layout.addWidget(game_title)
+            placeholder_layout.addWidget(self.game_status)
+            placeholder_layout.addWidget(launch_embedded, 0, Qt.AlignmentFlag.AlignHCenter)
+            placeholder_layout.addStretch()
+
+            self.browser_host = QWidget()
+            self.browser_host_layout = QVBoxLayout(self.browser_host)
+            self.browser_host_layout.setContentsMargins(0, 0, 0, 0)
+            self.browser_host_layout.setSpacing(0)
+
+            self.browser_error = QWidget()
+            error_layout = QVBoxLayout(self.browser_error)
+            self.browser_error_text = QLabel("Embedded game unavailable")
+            self.browser_error_text.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            self.browser_error_text.setWordWrap(True)
+            error_buttons = QHBoxLayout()
+            retry = QPushButton("Retry embedded mode")
+            retry.clicked.connect(self.retry_embedded_requested.emit)
+            external = QPushButton("Open externally")
+            external.clicked.connect(self.launch_game_requested.emit)
+            for button in (retry, external):
+                error_buttons.addWidget(button)
+            error_layout.addStretch()
+            error_layout.addWidget(self.browser_error_text)
+            error_layout.addLayout(error_buttons)
+            error_layout.addStretch()
+
+            self.game_stack.addWidget(self.game_placeholder)
+            self.game_stack.addWidget(self.browser_host)
+            self.game_stack.addWidget(self.browser_error)
+            game_layout.addWidget(self.game_stack, 1)
+
+            fallback_container = QWidget()
+            fallback_buttons = QGridLayout(fallback_container)
+            fallback_buttons.setContentsMargins(0, 0, 0, 0)
             for row, column, text, signal in (
-                (0, 0, "Launch Game", self.launch_game_requested),
-                (0, 1, "Arrange Windows", self.arrange_windows_requested),
-                (1, 0, "Focus Game", self.focus_game_requested),
-                (1, 1, "Restore Dashboard", self.restore_dashboard_requested),
+                (0, 0, "Arrange Windows", self.arrange_windows_requested),
+                (0, 1, "Restore Dashboard", self.restore_dashboard_requested),
             ):
                 button = QPushButton(text)
+                button.setObjectName("externalFallbackButton")
                 button.clicked.connect(signal.emit)
-                game_buttons.addWidget(button, row, column)
-            game_layout.addLayout(game_buttons)
+                fallback_buttons.addWidget(button, row, column)
+            self.external_window_controls = fallback_container
+            game_layout.addWidget(fallback_container)
 
             self.splitter.addWidget(self.camera_card)
             self.splitter.addWidget(self.game_card)
@@ -184,10 +259,18 @@ def create_dashboard_class() -> type:
             root.addLayout(controls)
             self._set_layout(layout_mode)
 
+        def showEvent(self, event: Any) -> None:
+            super().showEvent(event)
+            if not self._initial_split_applied:
+                self._initial_split_applied = True
+                mode = str(self.layout_combo.currentData())
+                QTimer.singleShot(0, lambda: self._set_layout(mode))
+
         @staticmethod
         def _card(title: str) -> Any:
             frame = QFrame()
             frame.setObjectName("dashboardCard")
+            frame.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Expanding)
             layout = QVBoxLayout(frame)
             layout.setContentsMargins(10, 7, 10, 10)
             layout.setSpacing(6)
@@ -226,5 +309,36 @@ def create_dashboard_class() -> type:
             self.mode_badge.setText(text)
             self.controller.setText(f"CONTROLLER {text}")
             self.preview.set_mode(text)
+
+        def set_browser_widget(self, widget: Any, engine_name: str) -> None:
+            """Replace the placeholder with a genuinely embedded browser widget."""
+            while self.browser_host_layout.count():
+                item = self.browser_host_layout.takeAt(0)
+                old_widget = item.widget() if item else None
+                if old_widget and old_widget is not widget:
+                    old_widget.setParent(None)
+            self.browser_host_layout.addWidget(widget)
+            self.browser_engine.setText(engine_name)
+            self.external_window_controls.hide()
+            self.game_stack.setCurrentWidget(self.browser_host)
+
+        def update_browser_state(self, state: Any) -> None:
+            """Present loading state without covering browser content."""
+            loading = str(getattr(state.loading_state, "value", state.loading_state))
+            engine = str(state.selected_engine)
+            self.browser_engine.setText(
+                "Microsoft WebView2" if engine == "webview2" else engine.replace("_", " ").title()
+            )
+            self.load_progress.setValue(int(state.load_progress))
+            self.load_progress.setVisible(loading == "loading")
+            if loading in {"failed", "crashed"}:
+                self.show_browser_error(state.last_error or "Embedded game unavailable")
+            elif loading == "loaded":
+                self.game_stack.setCurrentWidget(self.browser_host)
+
+        def show_browser_error(self, reason: str) -> None:
+            self.browser_error_text.setText(f"Embedded game unavailable\n\nReason: {reason}")
+            self.external_window_controls.show()
+            self.game_stack.setCurrentWidget(self.browser_error)
 
     return PremiumDashboard

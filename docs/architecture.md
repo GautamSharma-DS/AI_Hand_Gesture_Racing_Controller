@@ -36,12 +36,15 @@ drops stale presentation frames instead of delaying control.
 
 `src/gui/preview.py` owns BGR-to-RGB/QImage conversion and takes a safe QImage copy
 before temporary NumPy storage expires. `src/gui/dashboard.py` owns presentation only.
-`src/game_integration/browser_workspace.py` owns explicit browser/window operations.
-The GUI worker never creates a second detector or camera.
+`src/game_integration/browser_factory.py` selects the engine,
+`webview2_browser.py` owns the embedded Windows child control, and
+`browser_workspace.py` retains explicit external fallback operations. The GUI worker
+never creates a second detector or camera.
 
-The external-browser integration is the reliable default. WebEngine detection is
-optional and isolated; `auto` selects external mode. Native window lookup and
-arrangement occur only on user actions, not through aggressive polling.
+For Racing Limits on Windows, `auto` selects WebView2 and otherwise falls back to the
+external browser. Qt WebEngine remains isolated for architecture tests but is marked
+unsupported for this game because its distributed codec set cannot decode the Unity
+MP4A audio buffers. Browser data is stored in the per-user application directory.
 
 Shutdown flows from Qt into the existing runtime settings bus. The production
 application's `finally` path releases keys, camera, detector, recorder, and OpenCV

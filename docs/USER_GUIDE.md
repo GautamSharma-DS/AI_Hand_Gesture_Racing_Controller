@@ -28,10 +28,12 @@ camera card shows the real annotated controller frame, gesture, action, confiden
 tracking state, FPS, actual device resolution, and camera index. The bottom bar shows
 input state only; it is not vehicle telemetry.
 
-Use **Launch Game** to open Racing Limits in your system browser. Once its window is
-visible, choose **Arrange Windows** for a camera-left/game-right desktop or **Focus
-Game** before starting LIVE input. **Restore Dashboard** returns focus to the app.
-Windows may deny a focus request; clicking the game is always a safe fallback.
+Racing Limits loads inside Game Workspace through Microsoft WebView2. Use **Focus** or
+click the game canvas before starting LIVE input. Back, Forward, Reload, Focus,
+Fullscreen, and Open Externally are available in the compact toolbar. Reloading,
+leaving the Dashboard, or a browser failure safely stops active controller output.
+When WebView2 Runtime is unavailable, the workspace explains why and offers the
+external-browser fallback.
 
 Controller Test is dry-run. LIVE requires confirmation. Closed fist accelerates, open
 palm brakes, no hand releases, and two-hand steering is unchanged. Stop or Emergency

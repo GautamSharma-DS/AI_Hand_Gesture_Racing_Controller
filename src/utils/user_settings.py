@@ -20,6 +20,7 @@ class UserSettings:
     theme: str = "Dark"
     layout_mode: str = "studio"
     window_geometry: str = ""
+    last_working_browser_engine: str = ""
 
     @classmethod
     def from_mapping(cls, value: dict[str, Any]) -> "UserSettings":
@@ -31,6 +32,7 @@ class UserSettings:
         theme = value.get("theme", "Dark")
         layout_mode = value.get("layout_mode", "studio")
         window_geometry = value.get("window_geometry", "")
+        last_browser = value.get("last_working_browser_engine", "")
         for name, item in (
             ("selected_camera_id", selected_camera),
             ("selected_profile_id", selected_profile),
@@ -43,6 +45,8 @@ class UserSettings:
             raise ValueError("layout_mode must be studio, camera_focus, or compact")
         if not isinstance(window_geometry, str):
             raise ValueError("window_geometry must be a string")
+        if last_browser not in {"", "qt_webengine", "webview2"}:
+            raise ValueError("last_working_browser_engine is invalid")
         return cls(
             first_run_completed=bool(value.get("first_run_completed", False)),
             selected_camera_id=selected_camera,
@@ -51,6 +55,7 @@ class UserSettings:
             theme=theme,
             layout_mode=layout_mode,
             window_geometry=window_geometry,
+            last_working_browser_engine=last_browser,
         )
 
 

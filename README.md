@@ -10,23 +10,23 @@ modify Racing Limits.
 Version 1.0.0 remains the tagged stable release. The working tree currently contains
 the unreleased `2.0.0.dev0` desktop studio: a responsive PySide6 dashboard with the
 existing rendered camera/landmark frame integrated directly into a large 16:9 panel,
-truthful input-state gauges, and an external-browser game workspace.
+truthful input-state gauges, and an embedded Microsoft WebView2 game workspace.
 
 The controller requests 1280x720 capture and reports the resolution the device
 actually accepts. The processing copy may be smaller for low-latency inference; this
 does not reduce capture resolution. Qt uses smooth aspect-preserving display scaling
 and never stretches or crops the preview.
 
-Studio Mode places camera and tracking on the left and game-launch/window controls on
-the right. Camera Focus expands diagnostics; Compact Controller leaves more room for
-the external game. Window geometry and the selected layout are stored per user.
+Studio Mode places camera and tracking on the left and the embedded game on the right.
+Camera Focus expands diagnostics; Compact Controller leaves more room for gameplay.
+Window geometry and the selected layout are stored per user.
 
-Racing Limits is launched in the system browser by default. This is intentionally not
-described as embedding: an installed Qt WebEngine does not guarantee that a third-party
-Unity/WebGL game will reliably support audio, keyboard focus, cookies, fullscreen, or
-future site policy changes. Use **Launch Game**, then **Arrange Windows** or **Focus
-Game**. Direct embedding is isolated as an optional integration mode and falls back
-cleanly when WebEngine is unavailable.
+On Windows, `auto` uses the installed Microsoft WebView2 Runtime. Racing Limits was
+validated through its playable tutorial with WebGL, mouse input, keyboard input, and
+audio. If the runtime or optional adapter is unavailable, the workspace reports the
+actual reason and offers **Open Externally**. Qt WebEngine is not selected for Racing
+Limits because the distributed Qt build cannot decode the game's MP4A audio buffers;
+Unity treats those failures as fatal.
 
 ## Production vision engine
 
@@ -75,7 +75,7 @@ flowchart LR
   P --> R[Existing landmark + HUD renderer]
   R -->|bounded latest frame signal| Q[Qt integrated preview]
   P --> D[Central command dispatcher]
-  Q --- B[External browser workspace]
+  Q --- B[Embedded WebView2 game workspace]
 ```
 
 ## Desktop studio
@@ -92,7 +92,7 @@ window remains available to CLI/diagnostic workflows.
 
 The default game URL is `https://www.crazygames.com/game/racing-limits`. Game
 compatibility depends on the site accepting the configured keyboard input. Click or
-focus the game after window arrangement. The application does not read vehicle speed,
+use **Focus** in the embedded toolbar before LIVE control. The application does not read vehicle speed,
 RPM, gear, or any other game telemetry; the dashboard displays only controller input
 state it actually knows.
 

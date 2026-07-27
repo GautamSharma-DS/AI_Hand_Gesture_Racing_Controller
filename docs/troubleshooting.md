@@ -34,15 +34,16 @@ wide-angle external camera when both hands cannot fit.
 
 ## Game does not receive input
 
-Controller Test never sends keys. Confirm LIVE mode, use Focus Game, or click the
-browser game canvas. Browser security and game input policy may prevent synthetic
-keyboard input. The application does not bypass those policies.
+Controller Test never sends keys. Confirm LIVE mode, use **Focus**, or click the
+embedded game canvas. Verify W/A/S/D in the game's tutorial. The application does not
+bypass browser or game input policies.
 
-## Arrange Windows cannot find the browser
+## Embedded game unavailable
 
-Wait until the page has a visible window title containing the configured hint, then
-try again. Browser title changes or Windows restrictions can defeat discovery; resize
-the two normal windows manually. This does not affect control.
+Install the official Microsoft WebView2 Runtime and the project's optional
+`qtwebview2` dependency, then retry. The application never installs either silently.
+Use **Open Externally** when embedding remains unavailable. Qt WebEngine is deliberately
+not offered for Racing Limits because its MP4A decode failure terminates the Unity game.
 
 ## Stuck-key concern
 
