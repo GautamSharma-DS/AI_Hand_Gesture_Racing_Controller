@@ -22,7 +22,12 @@ class CommandManager:
         self.last_tracking_time = time.monotonic()
 
     def apply(
-        self, steering: Command, pedal: Command, tracking_visible: bool, now: float | None = None
+        self,
+        steering: Command,
+        pedal: Command,
+        tracking_visible: bool,
+        now: float | None = None,
+        auxiliary: set[Command] | None = None,
     ) -> None:
         """Apply one frame of commands and release after tracking timeout."""
         current_time = now if now is not None else time.monotonic()
@@ -40,6 +45,10 @@ class CommandManager:
             desired.add(self.mapping["accelerate"])
         elif pedal in (Command.BRAKE, Command.REVERSE):
             desired.add(self.mapping["brake"])
+        for command in auxiliary or set():
+            key = self.mapping.get(command.value)
+            if key:
+                desired.add(key)
         self.keyboard.set_active(desired)
 
     def shutdown(self) -> None:

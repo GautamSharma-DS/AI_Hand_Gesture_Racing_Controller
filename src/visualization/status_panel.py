@@ -3,6 +3,30 @@
 from typing import Any
 
 
+def _rounded_panel(
+    image: Any,
+    top_left: tuple[int, int],
+    bottom_right: tuple[int, int],
+    radius: int,
+    color: tuple[int, int, int],
+) -> None:
+    """Draw a filled rounded rectangle using inexpensive OpenCV primitives."""
+    import cv2
+
+    x1, y1 = top_left
+    x2, y2 = bottom_right
+    radius = min(radius, (x2 - x1) // 2, (y2 - y1) // 2)
+    cv2.rectangle(image, (x1 + radius, y1), (x2 - radius, y2), color, -1)
+    cv2.rectangle(image, (x1, y1 + radius), (x2, y2 - radius), color, -1)
+    for center in (
+        (x1 + radius, y1 + radius),
+        (x2 - radius, y1 + radius),
+        (x1 + radius, y2 - radius),
+        (x2 - radius, y2 - radius),
+    ):
+        cv2.circle(image, center, radius, color, -1, cv2.LINE_AA)
+
+
 def draw_status(
     frame: Any,
     lines: list[str],
@@ -20,13 +44,12 @@ def draw_status(
     panel_width = min(width - 2 * pad, round(480 * scale))
     panel_height = pad * 2 + line_height * (len(lines) + 1)
     overlay = frame.copy()
-    cv2.rectangle(
+    _rounded_panel(
         overlay,
         (pad, pad),
         (pad + panel_width, pad + panel_height),
+        round(12 * scale),
         (12, 18, 25),
-        -1,
-        cv2.LINE_AA,
     )
     cv2.addWeighted(overlay, alpha, frame, 1.0 - alpha, 0, frame)
     mode_color = (40, 225, 255) if dry_run else (60, 80, 255)

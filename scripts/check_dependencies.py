@@ -15,6 +15,7 @@ DEPENDENCIES = {
     "pynput": "pynput",
     "yaml": "PyYAML",
     "dotenv": "python-dotenv",
+    "PySide6": "PySide6",
 }
 
 

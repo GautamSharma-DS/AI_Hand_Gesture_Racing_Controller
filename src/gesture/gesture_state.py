@@ -15,6 +15,10 @@ class Command(str, Enum):
     REVERSE = "reverse"
     IDLE = "idle"
     EXIT = "exit"
+    NITRO = "nitro"
+    HORN = "horn"
+    PAUSE = "pause"
+    RESET_CALIBRATION = "reset_calibration"
 
 
 @dataclass(frozen=True)

@@ -17,4 +17,11 @@ jobs:
       - run: pip install -r requirements-dev.txt
       - run: ruff check .
       - run: black --check .
+      - run: mypy src
       - run: pytest --cov=src --cov-report=term-missing
+      - run: python -m compileall -q src scripts tests
+      - run: pyinstaller --noconfirm --clean packaging/controller.spec
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-executable
+          path: dist/AIHandGestureRacingController.exe

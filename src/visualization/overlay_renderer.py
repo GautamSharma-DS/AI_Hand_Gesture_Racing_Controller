@@ -29,6 +29,8 @@ class VisualizationSettings:
     show_raw_angle: bool = True
     show_smoothed_angle: bool = True
     show_wheel_circle: bool = True
+    show_confidence_bar: bool = True
+    show_recommendations: bool = True
 
 
 def build_hud_lines(
@@ -39,6 +41,7 @@ def build_hud_lines(
     performance: PerformanceSnapshot | None,
     camera: CameraDiagnostics | None,
     settings: VisualizationSettings,
+    recommendation: str | None = None,
 ) -> list[str]:
     """Build HUD text safely even when optional diagnostics are unavailable."""
     live = sum(
@@ -59,7 +62,8 @@ def build_hud_lines(
     lines = [
         f"Tracking: {tracking} | detected {len(hands.hands)} | live {live} | stale {stale}",
         f"Steering: {steering.command.value.upper()} | "
-        f"value {steering.normalized_steering_value:+.2f}",
+        f"value {steering.normalized_steering_value:+.2f} | profile {steering.profile_name}",
+        f"Gesture confidence: {steering.confidence:.0%}",
         f"Accelerator: {'ON' if pedal is Command.ACCELERATE else 'off'} | "
         f"Brake: {'ON' if pedal in (Command.BRAKE, Command.REVERSE) else 'off'}",
     ]
@@ -93,6 +97,8 @@ def build_hud_lines(
             ]
         )
     lines.append("Q / Esc: safely exit")
+    if settings.show_recommendations and recommendation:
+        lines.insert(-1, f"Recommendation: {recommendation}")
     return lines
 
 
@@ -108,6 +114,12 @@ class OverlayRenderer:
         self.draw_landmark_points = draw_landmark_points
         self.draw_status_panel = draw_status_panel
         self.settings = settings or VisualizationSettings()
+        self.landmark_style = LandmarkStyle(
+            self.settings.landmark_radius,
+            self.settings.palm_landmark_radius,
+            self.settings.connection_thickness,
+            self.settings.ui_scale,
+        )
 
     def render(
         self,
@@ -122,17 +134,12 @@ class OverlayRenderer:
         calibrated: bool,
         roles: SteeringHands | None = None,
         camera: CameraDiagnostics | None = None,
+        recommendation: str | None = None,
     ) -> Any:
         """Annotate the full-resolution frame without recalculating commands."""
         del active_keys, recording, calibrated
-        style = LandmarkStyle(
-            self.settings.landmark_radius,
-            self.settings.palm_landmark_radius,
-            self.settings.connection_thickness,
-            self.settings.ui_scale,
-        )
         if self.draw_landmark_points:
-            draw_landmarks(frame, hands, roles, style)
+            draw_landmarks(frame, hands, roles, self.landmark_style)
         draw_steering(
             frame,
             steering,
@@ -144,9 +151,47 @@ class OverlayRenderer:
         if self.draw_status_panel:
             draw_status(
                 frame,
-                build_hud_lines(hands, roles, steering, pedal, performance, camera, self.settings),
+                build_hud_lines(
+                    hands,
+                    roles,
+                    steering,
+                    pedal,
+                    performance,
+                    camera,
+                    self.settings,
+                    recommendation,
+                ),
                 dry_run,
                 self.settings.panel_alpha,
                 self.settings.ui_scale,
             )
+        if self.settings.show_confidence_bar:
+            self._draw_confidence(frame, steering.confidence)
         return frame
+
+    def _draw_confidence(self, frame: Any, confidence: float) -> None:
+        """Draw a compact confidence bar without allocating another overlay."""
+        import cv2
+
+        height, width = frame.shape[:2]
+        scale = max(0.65, height / 720.0) * self.settings.ui_scale
+        bar_width = round(220 * scale)
+        bar_height = round(12 * scale)
+        x, y = width - bar_width - round(24 * scale), round(28 * scale)
+        cv2.rectangle(
+            frame,
+            (x, y),
+            (x + bar_width, y + bar_height),
+            (35, 40, 48),
+            -1,
+            cv2.LINE_AA,
+        )
+        color = (70, 220, 100) if confidence >= 0.7 else (60, 180, 255)
+        cv2.rectangle(
+            frame,
+            (x, y),
+            (x + round(bar_width * max(0.0, min(1.0, confidence))), y + bar_height),
+            color,
+            -1,
+            cv2.LINE_AA,
+        )

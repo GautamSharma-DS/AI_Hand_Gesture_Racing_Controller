@@ -13,7 +13,7 @@ LOGGER = logging.getLogger(__name__)
 class CameraDiagnostics:
     """Capture properties accepted by the camera driver."""
 
-    index: int
+    index: int | str
     backend: str
     requested_resolution: tuple[int, int]
     negotiated_resolution: tuple[int, int]
@@ -27,7 +27,7 @@ class CameraManager:
 
     def __init__(
         self,
-        index: int,
+        index: int | str,
         requested_width: int,
         requested_height: int,
         fps: int,
@@ -70,7 +70,7 @@ class CameraManager:
         )
         LOGGER.info("Camera diagnostics: %s", self.diagnostics)
 
-    def _open_backend(self, index: int, order: list[str]) -> tuple[Any, str]:
+    def _open_backend(self, index: int | str, order: list[str]) -> tuple[Any, str]:
         backend_ids = {
             "dshow": self._cv2.CAP_DSHOW,
             "msmf": self._cv2.CAP_MSMF,
@@ -80,7 +80,8 @@ class CameraManager:
         try:
             if hasattr(self._cv2, "setLogLevel"):
                 self._cv2.setLogLevel(2)
-            for name in order:
+            effective_order = ["default"] if isinstance(index, str) else order
+            for name in effective_order:
                 if name not in backend_ids:
                     LOGGER.warning("Ignoring unknown camera backend %s", name)
                     continue
@@ -137,6 +138,11 @@ class CameraManager:
             if success and frame is not None and frame.size:
                 return frame
         raise CameraError("Camera opened but did not return a valid frame")
+
+    @property
+    def actual_fps(self) -> float:
+        """Return the FPS value currently reported by the driver."""
+        return float(self.capture.get(self._cv2.CAP_PROP_FPS))
 
     def release(self) -> None:
         """Release the capture device."""

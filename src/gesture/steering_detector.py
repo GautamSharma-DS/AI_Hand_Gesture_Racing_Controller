@@ -3,10 +3,13 @@
 from dataclasses import dataclass
 
 from src.hand_tracking import Point2D, SteeringHands
+from src.smoothing import OneEuroAngleFilter
 from src.smoothing.angle_smoothing import AngleSmoother, angular_delta
 from src.utils.geometry import clamp, distance, line_angle, midpoint, normalize_angle
 
 from .gesture_state import Command
+from .response_curves import apply_response_curve
+from .steering_profiles import SteeringProfile
 
 
 def normalize_steering_value(angle: float, left_range: float, right_range: float) -> float:
@@ -33,6 +36,7 @@ class SteeringResult:
     right_point: Point2D | None = None
     center: Point2D | None = None
     reason: str = ""
+    profile_name: str = "Normal"
 
     @property
     def angle(self) -> float | None:
@@ -58,6 +62,17 @@ class SteeringDetector:
         angle_smoothing_alpha: float = 0.35,
         median_window: int = 3,
         max_angle_jump: float = 25.0,
+        one_euro_enabled: bool = True,
+        one_euro_min_cutoff: float = 1.0,
+        one_euro_beta: float = 0.025,
+        one_euro_derivative_cutoff: float = 1.0,
+        nominal_frequency: float = 30.0,
+        response_curve: str = "linear",
+        curve_strength: float = 2.0,
+        minimum_confidence: float = 0.50,
+        profile_name: str = "Normal",
+        steering_mode: str = "two_hand",
+        handed_mode: str = "any",
         **legacy: object,
     ) -> None:
         if not (enter_left_threshold < exit_left_threshold <= 0):
@@ -75,15 +90,65 @@ class SteeringDetector:
         self.normalized_left_range = normalized_left_range or maximum_angle
         self.normalized_right_range = normalized_right_range or maximum_angle
         self.max_angle_jump = max_angle_jump
+        self.one_euro_enabled = one_euro_enabled
+        self.one_euro = OneEuroAngleFilter(
+            one_euro_min_cutoff,
+            one_euro_beta,
+            one_euro_derivative_cutoff,
+            nominal_frequency,
+        )
         self.smoother = AngleSmoother(angle_smoothing_alpha, median_window)
+        self.response_curve = response_curve
+        self.curve_strength = curve_strength
+        self.minimum_confidence = minimum_confidence
+        self.profile_name = profile_name
+        self.steering_mode = steering_mode
+        self.handed_mode = handed_mode
         self.command = Command.STRAIGHT
         self.last_raw_angle: float | None = None
 
     def detect(self, hands: SteeringHands) -> SteeringResult:
         """Calculate steering from temporally assigned roles."""
         if not hands.valid_pair:
+            if self.steering_mode == "single_hand":
+                tracked = hands.steering_left or hands.steering_right
+                if tracked and not tracked.stale:
+                    if tracked.confidence < self.minimum_confidence:
+                        return self._invalid("single-hand confidence below threshold")
+                    angle = (tracked.smoothed_reference_point.x - 0.5) * 2.0
+                    angle *= self.maximum_angle
+                    if self.invert:
+                        angle = -angle
+                    smoothed = self.one_euro.update(angle, tracked.last_seen_time)
+                    self.command = self.command_for_angle(smoothed)
+                    normalized = apply_response_curve(
+                        normalize_steering_value(
+                            smoothed,
+                            self.normalized_left_range,
+                            self.normalized_right_range,
+                        ),
+                        self.response_curve,
+                        self.curve_strength,
+                    )
+                    return SteeringResult(
+                        self.command,
+                        angle,
+                        angle,
+                        smoothed,
+                        normalized,
+                        0.0,
+                        True,
+                        tracked.confidence,
+                        profile_name=self.profile_name,
+                        reason="single hand",
+                    )
             return self._invalid("two steering hands unavailable")
         assert hands.steering_left and hands.steering_right
+        stale_count = int(hands.steering_left.stale) + int(hands.steering_right.stale)
+        confidence = min(hands.steering_left.confidence, hands.steering_right.confidence)
+        confidence *= 1.0 - 0.25 * stale_count
+        if confidence < self.minimum_confidence:
+            return self._invalid("confidence below threshold")
         left = hands.steering_left.smoothed_reference_point
         right = hands.steering_right.smoothed_reference_point
         if not self._valid_point(left) or not self._valid_point(right):
@@ -101,15 +166,21 @@ class SteeringDetector:
         calibrated = normalize_angle(raw - self.neutral_angle)
         if self.invert:
             calibrated = -calibrated
-        smoothed = self.smoother.update(calibrated)
+        timestamp = max(hands.steering_left.last_seen_time, hands.steering_right.last_seen_time)
+        smoothed = (
+            self.one_euro.update(calibrated, timestamp)
+            if self.one_euro_enabled
+            else self.smoother.update(calibrated)
+        )
         self.command = self.command_for_angle(smoothed)
-        normalized = normalize_steering_value(
-            smoothed, self.normalized_left_range, self.normalized_right_range
+        normalized = apply_response_curve(
+            normalize_steering_value(
+                smoothed, self.normalized_left_range, self.normalized_right_range
+            ),
+            self.response_curve,
+            self.curve_strength,
         )
         center_xy = midpoint(left, right)
-        stale_count = int(hands.steering_left.stale) + int(hands.steering_right.stale)
-        confidence = min(hands.steering_left.confidence, hands.steering_right.confidence)
-        confidence *= 1.0 - 0.25 * stale_count
         return SteeringResult(
             self.command,
             raw,
@@ -123,6 +194,7 @@ class SteeringDetector:
             right,
             Point2D(*center_xy),
             "stale persistence" if stale_count else "live",
+            self.profile_name,
         )
 
     def command_for_angle(self, angle: float) -> Command:
@@ -150,6 +222,7 @@ class SteeringDetector:
     ) -> SteeringResult:
         self.command = Command.STRAIGHT
         self.smoother.reset()
+        self.one_euro.reset()
         self.last_raw_angle = None
         return SteeringResult(
             Command.STRAIGHT,
@@ -163,8 +236,23 @@ class SteeringDetector:
             left,
             right,
             reason=reason,
+            profile_name=self.profile_name,
         )
 
     @staticmethod
     def _valid_point(point: Point2D) -> bool:
         return 0.0 <= point.x <= 1.0 and 0.0 <= point.y <= 1.0
+
+    def apply_profile(self, profile: SteeringProfile) -> None:
+        """Hot-apply sensitivity, response, and filter strength."""
+        self.profile_name = profile.name.title()
+        self.maximum_angle = profile.maximum_angle
+        self.normalized_left_range = profile.maximum_angle
+        self.normalized_right_range = profile.maximum_angle
+        self.exit_left = -profile.dead_zone
+        self.exit_right = profile.dead_zone
+        self.enter_left = -(profile.dead_zone + 3.0)
+        self.enter_right = profile.dead_zone + 3.0
+        self.response_curve = profile.response_curve
+        self.curve_strength = profile.curve_strength
+        self.one_euro.tune(profile.min_cutoff, profile.beta)

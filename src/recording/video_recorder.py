@@ -2,9 +2,18 @@
 
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol, cast
 
 from src.exceptions import RecordingError
+
+
+class _OpenCVFourCC(Protocol):
+    """Narrow OpenCV surface needed for codec construction."""
+
+    @staticmethod
+    def VideoWriter_fourcc(c1: str, c2: str, c3: str, c4: str) -> int:
+        """Construct an OpenCV FOURCC integer."""
+        ...
 
 
 class VideoRecorder:
@@ -23,7 +32,8 @@ class VideoRecorder:
 
         self.output_directory.mkdir(parents=True, exist_ok=True)
         self.path = self.output_directory / f"session_{datetime.now():%Y%m%d_%H%M%S}.mp4"
-        fourcc = cv2.VideoWriter_fourcc(*self.codec)
+        typed_cv2 = cast(_OpenCVFourCC, cv2)
+        fourcc = typed_cv2.VideoWriter_fourcc(*self.codec)
         self.writer = cv2.VideoWriter(str(self.path), fourcc, self.fps, frame_size)
         if not self.writer.isOpened():
             self.writer.release()

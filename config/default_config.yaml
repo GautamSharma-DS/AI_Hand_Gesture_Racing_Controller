@@ -5,6 +5,32 @@ application:
   debug: false
 camera:
   index: 0
+  automatic_detection: false
+  preferred_source_id: camera-0
+  reconnect_attempts: 2
+  sources:
+    - id: camera-0
+      name: Integrated/USB Camera
+      kind: local
+      source: 0
+      enabled: true
+    - id: obs-virtual
+      name: OBS Virtual Camera
+      kind: obs
+      source: 1
+      enabled: false
+    - id: droidcam
+      name: DroidCam
+      kind: droidcam
+      source: ""
+      enabled: false
+      backend_order: [default]
+    - id: ip-webcam
+      name: IP Webcam
+      kind: ip_webcam
+      source: ""
+      enabled: false
+      backend_order: [default]
   backend_order: [dshow, msmf, default]
   requested_width: 1280
   requested_height: 720
@@ -30,6 +56,11 @@ hand_tracking:
   persistence_ms: 250
   max_reference_jump: 0.20
   point_smoothing_alpha: 0.45
+  one_euro_enabled: true
+  one_euro_min_cutoff: 1.0
+  one_euro_beta: 0.02
+  one_euro_derivative_cutoff: 1.0
+  minimum_gesture_confidence: 0.50
 steering:
   mode: two_hand
   neutral_angle: 0.0
@@ -45,6 +76,14 @@ steering:
   angle_smoothing_alpha: 0.35
   median_window: 3
   max_angle_jump: 25.0
+  one_euro_enabled: true
+  one_euro_min_cutoff: 1.0
+  one_euro_beta: 0.025
+  one_euro_derivative_cutoff: 1.0
+  response_curve: exponential
+  curve_strength: 2.0
+  sensitivity_profile: normal
+  sensitivity_profiles_file: config/steering_profiles.yaml
 gestures:
   acceleration_strategy: vertical_region
   brake_strategy: vertical_region
@@ -53,6 +92,18 @@ gestures:
   thresholds:
     accelerate_y: 0.38
     brake_y: 0.68
+  auxiliary:
+    enabled:
+      nitro: false
+      horn: false
+      pause: false
+      reset_calibration: false
+    pinch_distance: 0.055
+    open_hand_distance: 0.22
+accessibility:
+  handed_mode: any
+  steering_mode: two_hand
+  mirror_mode: true
 smoothing:
   pedal_stable_frames: 3
 controller:
@@ -75,6 +126,8 @@ visualization:
   show_raw_angle: true
   show_smoothed_angle: true
   show_wheel_circle: true
+  show_confidence_bar: true
+  show_recommendations: true
 calibration:
   samples_per_stage: 30
   stability_window: 8
@@ -85,6 +138,15 @@ recording:
   output_directory: output/recordings
   codec: mp4v
   fps: 30
-  screenshot_key: p
+  screenshot_key: s
+  record_session: false
+  session_directory: output/session_recordings
+diagnostics:
+  enabled: true
+  camera_recommendation_interval_frames: 60
+  performance_window: 20
+session_reports:
+  enabled: true
+  output_directory: output/reports
 logging:
   config_file: config/logging_config.yaml

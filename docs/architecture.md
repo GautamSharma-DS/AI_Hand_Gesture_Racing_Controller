@@ -23,3 +23,23 @@ The HUD consumes the same `SteeringHands` and `SteeringResult` instances passed 
 command manager. It never recalculates direction. Performance monitoring records rolling
 capture, MediaPipe inference, hand processing, steering, rendering, total latency, and
 FPS values using a bounded window.
+
+```mermaid
+flowchart LR
+  Camera --> FullFrame
+  FullFrame --> ProcessingCopy --> MediaPipe
+  MediaPipe --> Roles[Spatial roles + confidence]
+  Roles --> OneEuro[Adaptive palm/wrist filters]
+  OneEuro --> Wheel[Wheel geometry + angle filter]
+  Wheel --> Curve[Profile response curve]
+  Curve --> Commands --> GameProfile --> Keyboard
+  FullFrame --> HUD
+  Roles --> HUD
+  Curve --> HUD
+  HUD --> SessionRecorder
+```
+
+Sensitivity profiles hot-tune the existing role and steering filters; they do not
+instantiate alternate tracking pipelines. Session telemetry is written sequentially,
+performance history is bounded, and session statistics use constant-memory streaming
+aggregation.

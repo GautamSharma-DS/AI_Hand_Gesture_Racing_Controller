@@ -2,6 +2,9 @@
 
 from dataclasses import dataclass
 
+from src.hand_tracking.confidence import score_tracking_confidence
+from src.smoothing.one_euro_filter import OneEuroPointFilter
+from src.utils.constants import WRIST
 from src.utils.geometry import distance
 
 from .hand_state import DetectedHand, HandTrackingResult, Point2D
@@ -21,6 +24,8 @@ class TrackedHand:
     missing_frames: int = 0
     stale: bool = False
     confidence: float = 0.0
+    smoothed_wrist_point: Point2D | None = None
+    stable_frames: int = 1
 
 
 @dataclass(frozen=True)
@@ -46,6 +51,12 @@ class HandRoleTracker:
         persistence_ms: float = 250,
         max_reference_jump: float = 0.20,
         point_smoothing_alpha: float = 0.45,
+        one_euro_enabled: bool = False,
+        one_euro_min_cutoff: float = 1.0,
+        one_euro_beta: float = 0.02,
+        one_euro_derivative_cutoff: float = 1.0,
+        nominal_frequency: float = 30.0,
+        handed_mode: str = "any",
     ) -> None:
         if not 0 < point_smoothing_alpha <= 1:
             raise ValueError("point_smoothing_alpha must be in (0, 1]")
@@ -54,6 +65,16 @@ class HandRoleTracker:
         self.persistence_seconds = persistence_ms / 1000.0
         self.max_reference_jump = max_reference_jump
         self.alpha = point_smoothing_alpha
+        self.one_euro_enabled = one_euro_enabled
+        self.handed_mode = handed_mode
+        self.filter_settings: tuple[float, float, float, float] = (
+            one_euro_min_cutoff,
+            one_euro_beta,
+            one_euro_derivative_cutoff,
+            nominal_frequency,
+        )
+        self._point_filters: dict[str, OneEuroPointFilter] = {}
+        self._wrist_filters: dict[str, OneEuroPointFilter] = {}
         self.frame_index = 0
         self._roles: dict[str, TrackedHand] = {}
 
@@ -65,6 +86,9 @@ class HandRoleTracker:
                 (calculate_reference_point(hand.landmarks, self.strategy), hand)
                 for hand in result.hands
                 if hand.visible
+                and (
+                    self.handed_mode == "any" or hand.handedness.lower() == self.handed_mode.lower()
+                )
             ),
             key=lambda item: item[0].x,
         )
@@ -80,16 +104,35 @@ class HandRoleTracker:
             previous = self._roles.get(role)
             if role in assignments:
                 point, hand = assignments[role]
-                if previous and distance(previous.reference_point, point) > self.max_reference_jump:
+                displacement = distance(previous.reference_point, point) if previous else 0.0
+                if previous and displacement > self.max_reference_jump:
                     persisted = self._persist(previous, result.timestamp)
                     if persisted:
                         updated[role] = persisted
                     continue
-                smoothed = (
-                    point
-                    if previous is None
-                    else self._ema(previous.smoothed_reference_point, point)
-                )
+                wrist = hand.landmarks.point(WRIST)
+                if self.one_euro_enabled:
+                    smoothed = self._filter_for(self._point_filters, role).update(
+                        point, result.timestamp
+                    )
+                    smoothed_wrist = self._filter_for(self._wrist_filters, role).update(
+                        wrist, result.timestamp
+                    )
+                else:
+                    smoothed = (
+                        point
+                        if previous is None
+                        else self._ema(previous.smoothed_reference_point, point)
+                    )
+                    smoothed_wrist = wrist
+                stable_frames = (previous.stable_frames + 1) if previous else 1
+                confidence = score_tracking_confidence(
+                    float(hand.visible),
+                    hand.score,
+                    displacement,
+                    stable_frames,
+                    self.max_reference_jump,
+                ).score
                 updated[role] = TrackedHand(
                     role,
                     hand,
@@ -97,7 +140,9 @@ class HandRoleTracker:
                     smoothed,
                     self.frame_index,
                     result.timestamp,
-                    confidence=hand.score,
+                    confidence=confidence,
+                    smoothed_wrist_point=smoothed_wrist,
+                    stable_frames=stable_frames,
                 )
             elif previous:
                 persisted = self._persist(previous, result.timestamp)
@@ -130,6 +175,8 @@ class HandRoleTracker:
             missing,
             True,
             state.confidence,
+            state.smoothed_wrist_point,
+            state.stable_frames,
         )
 
     def _ema(self, previous: Point2D, current: Point2D) -> Point2D:
@@ -137,3 +184,19 @@ class HandRoleTracker:
             self.alpha * current.x + (1 - self.alpha) * previous.x,
             self.alpha * current.y + (1 - self.alpha) * previous.y,
         )
+
+    def _filter_for(self, filters: dict[str, OneEuroPointFilter], role: str) -> OneEuroPointFilter:
+        if role not in filters:
+            filters[role] = OneEuroPointFilter.create(*self.filter_settings)
+        return filters[role]
+
+    def tune_filter(self, min_cutoff: float, beta: float) -> None:
+        """Hot-tune all palm and wrist filters without resetting state."""
+        self.filter_settings = (
+            min_cutoff,
+            beta,
+            self.filter_settings[2],
+            self.filter_settings[3],
+        )
+        for point_filter in (*self._point_filters.values(), *self._wrist_filters.values()):
+            point_filter.tune(min_cutoff, beta)

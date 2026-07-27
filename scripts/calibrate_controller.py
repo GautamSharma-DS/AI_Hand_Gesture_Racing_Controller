@@ -140,8 +140,13 @@ class WebcamCalibrationSession:
                     "persistence_ms",
                     "max_reference_jump",
                     "point_smoothing_alpha",
+                    "one_euro_enabled",
+                    "one_euro_min_cutoff",
+                    "one_euro_beta",
+                    "one_euro_derivative_cutoff",
                 )
             }
+            | {"nominal_frequency": float(camera_cfg["fps"])}
         )
         steering_cfg = config["steering"]
         self.steering = SteeringDetector(
@@ -161,7 +166,17 @@ class WebcamCalibrationSession:
                     "angle_smoothing_alpha",
                     "median_window",
                     "max_angle_jump",
+                    "one_euro_enabled",
+                    "one_euro_min_cutoff",
+                    "one_euro_beta",
+                    "one_euro_derivative_cutoff",
+                    "response_curve",
+                    "curve_strength",
                 )
+            }
+            | {
+                "nominal_frequency": float(camera_cfg["fps"]),
+                "minimum_confidence": float(tracking_cfg["minimum_gesture_confidence"]),
             }
         )
         visual = config["visualization"]
@@ -310,7 +325,9 @@ class WebcamCalibrationSession:
         cv2.destroyAllWindows()
 
 
-def webcam_calibration(config: dict[str, Any], camera_index: int | None) -> Calibration:
+def webcam_calibration(
+    config: dict[str, Any], camera_index: int | None, automatic: bool = False
+) -> Calibration:
     """Run all guided stages and return a reviewed calibration."""
     session = WebcamCalibrationSession(config, camera_index)
     try:
@@ -326,18 +343,29 @@ def webcam_calibration(config: dict[str, Any], camera_index: int | None) -> Cali
             lambda steering, roles: steering.raw_angle_degrees,
             3.0,
         )
-        left = session.collect_stage(
-            "3/6 Left",
-            "Rotate the virtual wheel comfortably LEFT.",
-            lambda steering, roles: steering.raw_angle_degrees,
-            4.0,
-        )
-        right = session.collect_stage(
-            "4/6 Right",
-            "Rotate the virtual wheel comfortably RIGHT.",
-            lambda steering, roles: steering.raw_angle_degrees,
-            4.0,
-        )
+        if automatic:
+            motion = session.collect_stage(
+                "3/5 Automatic steering range",
+                "Slowly rotate fully LEFT and RIGHT several times.",
+                lambda steering, roles: steering.raw_angle_degrees,
+                360.0,
+            )
+            ordered = sorted(motion)
+            tail = max(5, len(ordered) // 4)
+            left, right = ordered[:tail], ordered[-tail:]
+        else:
+            left = session.collect_stage(
+                "3/6 Left",
+                "Rotate the virtual wheel comfortably LEFT.",
+                lambda steering, roles: steering.raw_angle_degrees,
+                4.0,
+            )
+            right = session.collect_stage(
+                "4/6 Right",
+                "Rotate the virtual wheel comfortably RIGHT.",
+                lambda steering, roles: steering.raw_angle_degrees,
+                4.0,
+            )
 
         def hand_height(steering: Any, roles: SteeringHands) -> float | None:
             del steering
@@ -366,7 +394,8 @@ def webcam_calibration(config: dict[str, Any], camera_index: int | None) -> Cali
         )
         count = int(config["calibration"]["samples_per_stage"])
         invert = bool(config["steering"]["invert"])
-        derived = derive_steering(neutral, left, right, invert, count)
+        minimum_samples = min(count, len(left), len(right))
+        derived = derive_steering(neutral, left, right, invert, minimum_samples)
         accelerate_y, brake_y = derive_pedal_thresholds(acceleration, brake, count)
         diagnostics = session.camera.diagnostics
         tracking = config["hand_tracking"]
@@ -417,6 +446,11 @@ def main() -> int:
     parser.add_argument("--camera-index", type=int)
     parser.add_argument("--force", action="store_true")
     parser.add_argument("--manual", action="store_true")
+    parser.add_argument(
+        "--automatic",
+        action="store_true",
+        help="Detect left/right range from one continuous motion stage",
+    )
     args = parser.parse_args()
     try:
         config = load_yaml(args.config)
@@ -427,7 +461,7 @@ def main() -> int:
             calibration = manual_calibration(config)
         else:
             try:
-                calibration = webcam_calibration(config, args.camera_index)
+                calibration = webcam_calibration(config, args.camera_index, args.automatic)
             except CameraError as exc:
                 print(f"Webcam calibration unavailable: {exc}")
                 try:

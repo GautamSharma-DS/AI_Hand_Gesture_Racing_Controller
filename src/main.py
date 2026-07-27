@@ -4,6 +4,7 @@ import argparse
 import logging
 import time
 from collections.abc import Sequence
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
@@ -11,24 +12,37 @@ from dotenv import load_dotenv
 
 from src.calibration.calibration_manager import apply_calibration
 from src.calibration.calibration_storage import load_calibration
-from src.camera import CameraManager, FrameProcessor, scale_preview
+from src.camera import (
+    CameraManager,
+    CameraRegistry,
+    CameraSource,
+    FrameProcessor,
+    MultiCameraManager,
+    scale_preview,
+)
+from src.camera.auto_tuner import CameraRecommendation, analyze_camera
 from src.controller import CommandManager, KeyboardController
 from src.controller.emergency_stop import is_stop_key, preview_window_closed
 from src.exceptions import ApplicationError, RecordingError
-from src.game_profiles import load_profile
+from src.game_profiles import GameManager, load_profile
 from src.gesture import Command
 from src.gesture.accelerator_detector import AcceleratorDetector
+from src.gesture.auxiliary_gesture_detector import AuxiliaryGestureDetector
 from src.gesture.brake_detector import BrakeDetector
 from src.gesture.gesture_detector import GestureDetector
 from src.gesture.steering_detector import SteeringDetector
+from src.gesture.steering_profiles import load_steering_profiles
 from src.hand_tracking.hand_detector import HandDetector
 from src.hand_tracking.landmark_extractor import LandmarkExtractor
 from src.hand_tracking.role_tracker import HandRoleTracker
-from src.performance import PerformanceMonitor, PerformanceSnapshot
-from src.recording import ScreenshotManager, VideoRecorder
+from src.performance import PerformanceMonitor, PerformanceSnapshot, SessionStatistics
+from src.recording import ScreenshotManager, SessionRecorder, VideoRecorder
+from src.recording.replay import replay_session
 from src.smoothing import CommandStabilizer
+from src.utils.config_manager import ConfigurationManager
 from src.utils.file_handler import load_yaml
 from src.utils.logger import configure_logging
+from src.utils.runtime_settings import RuntimeSettings
 from src.utils.validators import deep_merge, validate_config
 from src.visualization import OverlayRenderer, VisualizationSettings
 
@@ -50,13 +64,15 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--no-preview", action="store_true")
     parser.add_argument("--record", action="store_true")
+    parser.add_argument("--record-session", action="store_true")
+    parser.add_argument("--replay-session", type=Path)
     parser.add_argument("--debug", action="store_true")
     return parser
 
 
 def load_runtime_config(args: argparse.Namespace) -> dict[str, Any]:
     """Load YAML and apply CLI overrides."""
-    config = load_yaml(args.config)
+    config = ConfigurationManager().load(args.config)
     profile_data = load_yaml(args.profile)
     for section in (
         "camera",
@@ -81,6 +97,8 @@ def load_runtime_config(args: argparse.Namespace) -> dict[str, Any]:
         config["visualization"]["enabled"] = False
     if args.record:
         config["recording"]["enabled"] = True
+    if args.record_session:
+        config["recording"]["record_session"] = True
     if args.debug:
         config["application"]["debug"] = True
     calibration = load_calibration(args.calibration)
@@ -94,11 +112,16 @@ class RacingControllerApplication:
     """Own all real-time components and guarantee cleanup."""
 
     def __init__(
-        self, config: dict[str, Any], profile_path: Path, calibration_loaded: bool = False
+        self,
+        config: dict[str, Any],
+        profile_path: Path,
+        calibration_loaded: bool = False,
+        runtime_settings: RuntimeSettings | None = None,
     ) -> None:
         self.config = config
         self.profile = load_profile(profile_path)
         self.calibration_loaded = calibration_loaded
+        self.runtime_settings = runtime_settings
 
     def run(self) -> None:
         """Initialize the pipeline and run until an emergency-stop event."""
@@ -106,7 +129,10 @@ class RacingControllerApplication:
 
         cfg = self.config
         camera_cfg, tracking_cfg = cfg["camera"], cfg["hand_tracking"]
+        accessibility_cfg = cfg["accessibility"]
+        flip_horizontal = bool(accessibility_cfg.get("mirror_mode", camera_cfg["flip_horizontal"]))
         steering_cfg, threshold_cfg = cfg["steering"], cfg["gestures"]["thresholds"]
+        active_profile_key = str(steering_cfg.get("sensitivity_profile", "normal")).lower()
         dry_run = bool(cfg["application"]["dry_run"])
         preview = bool(cfg["visualization"]["enabled"])
         keyboard = KeyboardController(dry_run=dry_run)
@@ -115,23 +141,46 @@ class RacingControllerApplication:
             self.profile.key_mapping,
             float(cfg["controller"]["lost_tracking_release_timeout"]),
         )
-        camera: CameraManager | None = None
+        camera: MultiCameraManager | None = None
         detector: HandDetector | None = None
         recorder: VideoRecorder | None = None
+        session_recorder: SessionRecorder | None = None
+        camera_recommendation: CameraRecommendation | None = None
+        statistics = SessionStatistics.create()
+        session_started = time.perf_counter()
         shutdown_reason = "normal exit"
         try:
-            camera = CameraManager(
-                int(camera_cfg["index"]),
-                int(camera_cfg["requested_width"]),
-                int(camera_cfg["requested_height"]),
-                int(camera_cfg["fps"]),
-                list(camera_cfg["backend_order"]),
-                list(camera_cfg["fallback_resolutions"]),
-                int(camera_cfg["processing_width"]),
-                float(camera_cfg["preview_scale"]),
-                int(camera_cfg["warmup_frames"]),
-                camera_cfg.get("autofocus"),
-                camera_cfg.get("exposure"),
+            camera_registry = CameraRegistry()
+            camera_sources = camera_registry.configured(list(camera_cfg["sources"]))
+            if camera_cfg.get("automatic_detection"):
+                known = {source.capture_source for source in camera_sources}
+                camera_sources.extend(
+                    source
+                    for source in camera_registry.enumerate_local()
+                    if source.capture_source not in known
+                )
+
+            def create_camera(source: CameraSource) -> CameraManager:
+                return CameraManager(
+                    source.capture_source,
+                    int(camera_cfg["requested_width"]),
+                    int(camera_cfg["requested_height"]),
+                    int(camera_cfg["fps"]),
+                    source.backend_order or list(camera_cfg["backend_order"]),
+                    list(camera_cfg["fallback_resolutions"]),
+                    int(camera_cfg["processing_width"]),
+                    float(camera_cfg["preview_scale"]),
+                    int(camera_cfg["warmup_frames"]),
+                    camera_cfg.get("autofocus"),
+                    camera_cfg.get("exposure"),
+                )
+
+            camera = MultiCameraManager(
+                camera_sources,
+                create_camera,
+                camera_registry,
+                str(camera_cfg.get("preferred_source_id", "")) or None,
+                int(camera_cfg["reconnect_attempts"]),
             )
             detector = HandDetector(
                 **{
@@ -145,9 +194,7 @@ class RacingControllerApplication:
                     )
                 }
             )
-            processor = FrameProcessor(
-                bool(camera_cfg["flip_horizontal"]), camera.diagnostics.processing_resolution
-            )
+            processor = FrameProcessor(flip_horizontal, camera.diagnostics.processing_resolution)
             extractor = LandmarkExtractor()
             role_tracker = HandRoleTracker(
                 **{
@@ -158,7 +205,15 @@ class RacingControllerApplication:
                         "persistence_ms",
                         "max_reference_jump",
                         "point_smoothing_alpha",
+                        "one_euro_enabled",
+                        "one_euro_min_cutoff",
+                        "one_euro_beta",
+                        "one_euro_derivative_cutoff",
                     )
+                }
+                | {
+                    "nominal_frequency": float(camera_cfg["fps"]),
+                    "handed_mode": str(accessibility_cfg["handed_mode"]),
                 }
             )
             steering_detector = SteeringDetector(
@@ -180,12 +235,38 @@ class RacingControllerApplication:
                         "angle_smoothing_alpha",
                         "median_window",
                         "max_angle_jump",
+                        "one_euro_enabled",
+                        "one_euro_min_cutoff",
+                        "one_euro_beta",
+                        "one_euro_derivative_cutoff",
+                        "response_curve",
+                        "curve_strength",
                     }
                 }
+                | {
+                    "nominal_frequency": float(camera_cfg["fps"]),
+                    "minimum_confidence": float(tracking_cfg["minimum_gesture_confidence"]),
+                    "steering_mode": str(accessibility_cfg["steering_mode"]),
+                    "handed_mode": str(accessibility_cfg["handed_mode"]),
+                }
+            )
+            steering_profiles = load_steering_profiles(
+                Path(steering_cfg["sensitivity_profiles_file"])
+            )
+            steering_detector.apply_profile(steering_profiles[active_profile_key])
+            role_tracker.tune_filter(
+                steering_profiles[active_profile_key].min_cutoff,
+                steering_profiles[active_profile_key].beta,
             )
             gesture_detector = GestureDetector(
                 AcceleratorDetector(float(threshold_cfg["accelerate_y"])),
                 BrakeDetector(float(threshold_cfg["brake_y"])),
+            )
+            auxiliary_cfg = cfg["gestures"]["auxiliary"]
+            auxiliary_detector = AuxiliaryGestureDetector(
+                dict(auxiliary_cfg["enabled"]),
+                float(auxiliary_cfg["pinch_distance"]),
+                float(auxiliary_cfg["open_hand_distance"]),
             )
             pedal_stabilizer = CommandStabilizer(
                 int(cfg["smoothing"].get("pedal_stable_frames", 3)), Command.IDLE
@@ -208,11 +289,13 @@ class RacingControllerApplication:
                             "show_raw_angle",
                             "show_smoothed_angle",
                             "show_wheel_circle",
+                            "show_confidence_bar",
+                            "show_recommendations",
                         )
                     }
                 ),
             )
-            monitor = PerformanceMonitor()
+            monitor = PerformanceMonitor(int(cfg["diagnostics"]["performance_window"]))
             metrics = PerformanceSnapshot()
             screenshots = ScreenshotManager(Path("output/screenshots"))
             if cfg["recording"]["enabled"]:
@@ -221,11 +304,42 @@ class RacingControllerApplication:
                     str(cfg["recording"]["codec"]),
                     float(cfg["recording"]["fps"]),
                 )
+            if cfg["recording"].get("record_session", False):
+                session_recorder = SessionRecorder(
+                    Path(cfg["recording"]["session_directory"]),
+                    str(cfg["recording"]["codec"]),
+                    float(cfg["recording"]["fps"]),
+                )
             window_name = str(cfg["visualization"]["window_name"])
             LOGGER.info(
                 "Started %s mode for %s", "dry-run" if dry_run else "LIVE", self.profile.name
             )
             while True:
+                runtime_changes = (
+                    self.runtime_settings.consume_changes() if self.runtime_settings else {}
+                )
+                if runtime_changes.get("shutdown_requested"):
+                    shutdown_reason = "GUI stop request"
+                    break
+                requested_profile = runtime_changes.get("steering.profile")
+                if requested_profile in steering_profiles:
+                    active_profile_key = str(requested_profile)
+                    profile = steering_profiles[active_profile_key]
+                    steering_detector.apply_profile(profile)
+                    role_tracker.tune_filter(profile.min_cutoff, profile.beta)
+                if runtime_changes.get("camera.next"):
+                    source = camera.switch_next()
+                    processor = FrameProcessor(
+                        flip_horizontal,
+                        camera.diagnostics.processing_resolution,
+                    )
+                    LOGGER.info("Camera switched to %s", source.name)
+                requested_game = runtime_changes.get("game.profile")
+                if requested_game:
+                    game_profile = GameManager().get(str(requested_game))
+                    manager.shutdown()
+                    manager.mapping = game_profile.key_mapping
+                    self.profile = game_profile
                 frame_started = time.perf_counter()
                 stage_started = time.perf_counter()
                 captured = camera.read()
@@ -243,7 +357,12 @@ class RacingControllerApplication:
                 steering = steering_detector.detect(steering_hands)
                 steering_command = steering.command
                 pedal = pedal_stabilizer.update(gesture_detector.detect_pedal(hands))
-                manager.apply(steering_command, pedal, steering.valid)
+                auxiliary = auxiliary_detector.detect(hands)
+                if Command.RESET_CALIBRATION in auxiliary:
+                    steering_detector.neutral_angle = 0.0
+                    auxiliary.discard(Command.RESET_CALIBRATION)
+                    LOGGER.info("Gesture reset neutral calibration to zero")
+                manager.apply(steering_command, pedal, steering.valid, auxiliary=auxiliary)
                 steering_seconds = time.perf_counter() - stage_started
                 stage_started = time.perf_counter()
                 rendered = renderer.render(
@@ -258,6 +377,7 @@ class RacingControllerApplication:
                     self.calibration_loaded,
                     steering_hands,
                     camera.diagnostics,
+                    camera_recommendation.message if camera_recommendation else None,
                 )
                 render_seconds = time.perf_counter() - stage_started
                 metrics = monitor.update(
@@ -270,6 +390,22 @@ class RacingControllerApplication:
                         "render": render_seconds,
                     },
                 )
+                statistics.update(
+                    metrics.fps,
+                    steering.confidence,
+                    steering.normalized_steering_value,
+                    steering.valid,
+                    processed.timestamp,
+                    steering.profile_name,
+                )
+                interval = int(cfg["diagnostics"]["camera_recommendation_interval_frames"])
+                if metrics.frames % interval == 0:
+                    camera_recommendation = analyze_camera(
+                        processed.bgr,
+                        camera.diagnostics,
+                        metrics.fps,
+                        metrics.latency_ms,
+                    )
                 if recorder and not recorder.active:
                     try:
                         recorder.start((width, height))
@@ -278,6 +414,15 @@ class RacingControllerApplication:
                         recorder = None
                 if recorder:
                     recorder.write(rendered)
+                if session_recorder and session_recorder.paths is None:
+                    session_recorder.start(
+                        (width, height),
+                        steering.profile_name,
+                        None,
+                        asdict(camera.diagnostics),
+                    )
+                if session_recorder:
+                    session_recorder.write(rendered, processed.timestamp, steering, pedal)
                 if preview:
                     cv2.imshow(
                         window_name, scale_preview(rendered, float(camera_cfg["preview_scale"]))
@@ -286,19 +431,70 @@ class RacingControllerApplication:
                     if is_stop_key(key_code) or preview_window_closed(window_name):
                         shutdown_reason = "preview emergency stop"
                         break
-                    if key_code & 0xFF in (ord("p"), ord("P")):
+                    if key_code & 0xFF in (ord("s"), ord("S"), ord("p"), ord("P")):
                         LOGGER.info("Saved screenshot: %s", screenshots.save(rendered))
+                    profile_keys = {
+                        ord("1"): "easy",
+                        ord("2"): "normal",
+                        ord("3"): "pro",
+                    }
+                    selected = profile_keys.get(key_code & 0xFF)
+                    if selected and selected in steering_profiles:
+                        active_profile_key = selected
+                        profile = steering_profiles[selected]
+                        steering_detector.apply_profile(profile)
+                        role_tracker.tune_filter(profile.min_cutoff, profile.beta)
+                        LOGGER.info("Steering profile switched to %s", profile.name)
+                    if key_code & 0xFF in (ord("c"), ord("C")):
+                        source = camera.switch_next()
+                        processor = FrameProcessor(
+                            flip_horizontal,
+                            camera.diagnostics.processing_resolution,
+                        )
+                        LOGGER.info("Camera switched to %s", source.name)
         except KeyboardInterrupt:
             shutdown_reason = "KeyboardInterrupt"
         finally:
             manager.shutdown()
             if recorder:
-                recorder.stop()
+                try:
+                    recorder.stop()
+                except Exception:
+                    LOGGER.exception("Video recorder cleanup failed")
+            if session_recorder:
+                try:
+                    session_recorder.stop()
+                except Exception:
+                    LOGGER.exception("Session recorder cleanup failed")
             if detector:
-                detector.close()
+                try:
+                    detector.close()
+                except Exception:
+                    LOGGER.exception("Hand detector cleanup failed")
             if camera:
-                camera.release()
-            cv2.destroyAllWindows()
+                if cfg["session_reports"]["enabled"]:
+                    try:
+                        report = statistics.save(
+                            Path(cfg["session_reports"]["output_directory"]),
+                            time.perf_counter() - session_started,
+                            asdict(camera.diagnostics),
+                            (
+                                steering_detector.profile_name
+                                if "steering_detector" in locals()
+                                else active_profile_key
+                            ),
+                        )
+                        LOGGER.info("Session report: %s", report)
+                    except OSError:
+                        LOGGER.exception("Could not save session report")
+                try:
+                    camera.release()
+                except Exception:
+                    LOGGER.exception("Camera cleanup failed")
+            try:
+                cv2.destroyAllWindows()
+            except Exception:
+                LOGGER.exception("OpenCV window cleanup failed")
             LOGGER.info("Shutdown complete (%s); all active keys released", shutdown_reason)
 
 
@@ -308,6 +504,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     try:
+        if args.replay_session:
+            return replay_session(args.replay_session)
         config = load_runtime_config(args)
         configure_logging(
             Path(config["logging"]["config_file"]), bool(config["application"]["debug"])

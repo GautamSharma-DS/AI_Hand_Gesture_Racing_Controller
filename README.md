@@ -13,6 +13,12 @@ persists brief hand loss, smooths palm centers and circular angles, rejects impl
 jumps, and uses hysteresis for direction changes. Part 2 adds staged webcam calibration,
 a role-aware steering-wheel HUD, and rolling capture/inference/processing/render timing.
 
+The current adaptive-control release adds One Euro filtering for palm centers, wrists,
+and circular steering angles. Movement speed automatically adjusts smoothing: slow
+hands receive stronger stabilization while fast turns remain responsive. Tracking
+confidence gates unsafe updates, and continuous response curves replace fixed linear
+output.
+
 > Safety first: dry-run is the default. Real keyboard automation starts only with
 > `--live`. Keep the preview visible and press **Q** or **Esc** to stop.
 
@@ -85,11 +91,100 @@ python run.py --camera-index 1 --dry-run
 python run.py --record --dry-run
 python run.py --no-preview --dry-run
 python run.py --config config/default_config.yaml --profile config/racing_limits.yaml
+python run.py --record-session --dry-run
+python run.py --replay-session output/session_recordings/session_YYYYMMDD_HHMMSS
 ```
 
 `--no-preview` must be stopped with Ctrl+C. Preview mode also supports **P** for a
-screenshot. Recording is optional and a writer failure disables recording without
+screenshot. **S** is the preferred screenshot shortcut. Recording is optional and a writer failure disables recording without
 disabling control.
+
+During a session, press **1**, **2**, or **3** to hot-switch Easy, Normal, or Pro
+steering. Filtering retains its state during switching, so there is no reset jump.
+
+## Adaptive steering configuration
+
+`config/steering_profiles.yaml` defines:
+
+- dead zone and maximum steering angle;
+- linear, cubic, exponential, or sigmoid response curve;
+- response-curve strength;
+- One Euro minimum cutoff and speed coefficient (`beta`).
+
+Easy emphasizes stability, Normal balances precision and response, and Pro uses a
+smaller dead zone with faster filtering. `config/default_config.yaml` selects the
+initial profile and exposes palm/wrist and angle filter settings, minimum gesture
+confidence, diagnostic interval, and session output locations.
+
+One Euro tuning follows two practical rules:
+
+- lower `min_cutoff` produces stronger slow-motion smoothing;
+- higher `beta` releases smoothing more aggressively during fast motion.
+
+No frame queue or background worker is used. Processing stays synchronous and bounded,
+which avoids stale-frame latency. Lower `camera.processing_width` first when inference
+is the bottleneck. Camera recommendations in the HUD use measured FPS, latency,
+brightness, actual resolution, and backend.
+
+## Session diagnostics
+
+`--record-session` stores rendered HUD video, synchronized JSONL telemetry, and metadata
+under `output/session_recordings/`. Telemetry contains timestamps, raw/calibrated/
+smoothed steering, curved normalized output, commands, pedal state, confidence, and
+active profile. Replay displays the recorded HUD video exactly as captured.
+
+Every normal controller session writes a constant-memory JSON report beneath
+`output/reports/` containing average/minimum FPS, tracking losses, average confidence,
+steering variance, runtime, profile, and camera information.
+
+## Multi-camera and virtual cameras
+
+Camera sources are configured in `camera.sources`. Local/USB cameras and OBS Virtual
+Camera use numeric indices. DroidCam and IP Webcam use an explicitly supplied local
+stream URL and the default OpenCV backend. Disabled or blank network entries are never
+contacted. Set `automatic_detection` to probe local indices, press **C** to hot-switch,
+and the last successful source is remembered in `data/camera_state.json`. Disconnects
+trigger bounded reconnect attempts followed by configured-source failover.
+
+No network discovery, cloud call, or telemetry is performed.
+
+## Desktop GUI
+
+```powershell
+python gui.py
+```
+
+The PySide6 application provides Dashboard, Camera, Calibration, Profiles, Game
+Selection, Performance, Session Replay, Logs, Configuration, Themes, and About pages.
+Controller work runs outside the Qt event loop and runtime settings are published over
+a thread-safe in-process bus. See [GUI guide](docs/gui_guide.md).
+
+## Game plugins
+
+Built-in declarative profiles cover Racing Limits, Euro Truck Simulator 2, American
+Truck Simulator, Forza Horizon, and Need for Speed. Add future games with only
+`plugins/<game_id>/game.yaml`; see the [plugin guide](docs/plugin_guide.md). Actual game
+key bindings must always be verified in-game.
+
+## Accessibility and optional gestures
+
+Configuration supports mirrored display, left/right-handed selection, single-hand
+position steering, and the primary two-hand wheel mode. Optional nitro, horn, pause, and
+calibration-reset gestures are disabled by default and use configurable pinch/open-hand
+thresholds.
+
+Automatic calibration combines left/right range capture into one controlled motion
+stage:
+
+```powershell
+python scripts/calibrate_controller.py --automatic --force
+```
+
+## Deployment and privacy
+
+PyInstaller, portable ZIP, installer definitions, and CI build verification are
+documented in [deployment](docs/deployment.md). Processing is privacy-first and local;
+read the [privacy and security policy](docs/privacy.md).
 
 ## Controls and configuration
 
@@ -130,6 +225,10 @@ emit no real keys.
 produces abstract decisions; `src/smoothing` stabilizes them; `src/controller` alone
 owns keyboard effects; calibration, profiles, visualization, performance, recording,
 and utilities are separate packages. See [architecture](docs/architecture.md).
+
+Game support is profile-driven through the `GameProfile` protocol. Racing Limits is the
+current plugin; future Euro Truck, Forza, or Need for Speed profiles can reuse the
+controller pipeline and supply only metadata/key mappings.
 
 ## Troubleshooting and limitations
 

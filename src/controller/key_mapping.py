@@ -4,14 +4,13 @@ from typing import Any
 
 from src.exceptions import InvalidKeyMappingError
 
-NAMED_KEYS = {"up", "down", "left", "right", "space", "esc"}
-LETTER_KEYS = {"w", "a", "s", "d"}
+NAMED_KEYS = {"up", "down", "left", "right", "space", "esc", "enter", "shift"}
 
 
 def validate_key_name(name: str) -> str:
     """Return normalized supported key name or raise."""
     normalized = name.strip().lower()
-    if normalized not in NAMED_KEYS | LETTER_KEYS:
+    if normalized not in NAMED_KEYS and not (len(normalized) == 1 and normalized.isalnum()):
         raise InvalidKeyMappingError(f"Unsupported key name: {name!r}")
     return normalized
 

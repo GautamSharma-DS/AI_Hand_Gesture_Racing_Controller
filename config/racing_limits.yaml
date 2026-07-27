@@ -1,4 +1,5 @@
 game:
+  id: racing_limits
   name: Racing Limits
   platform: CrazyGames (browser)
 key_mapping:

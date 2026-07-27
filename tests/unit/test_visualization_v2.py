@@ -28,6 +28,7 @@ def test_renderer_handles_zero_one_stale_two_and_invalid(monkeypatch) -> None:
     monkeypatch.setattr("src.visualization.overlay_renderer.draw_landmarks", lambda *args: None)
     monkeypatch.setattr("src.visualization.overlay_renderer.draw_steering", lambda *args: None)
     monkeypatch.setattr("src.visualization.overlay_renderer.draw_status", lambda *args: None)
+    monkeypatch.setattr(OverlayRenderer, "_draw_confidence", lambda *args: None)
     renderer = OverlayRenderer()
     tracker = HandRoleTracker(persistence_frames=2, persistence_ms=1000)
     two = make_two_hands()

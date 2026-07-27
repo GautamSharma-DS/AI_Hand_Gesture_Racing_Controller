@@ -9,10 +9,13 @@ __pycache__/
 htmlcov/
 .env
 logs/*.log
+logs/crashes/
 output/recordings/*
 output/screenshots/*
 output/reports/*
 output/metrics/*
+output/session_recordings/
+data/camera_state.json
 data/calibration/*.yaml
 data/calibration/*.json
 .vscode/settings.json
