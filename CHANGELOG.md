@@ -1,6 +1,20 @@
 # Changelog
 
-## 1.0.0 — 2026-07-27
+## 2.0.0.dev0 - Unreleased
+
+- Integrated the existing full-resolution rendered camera stream into a large,
+  aspect-preserving PySide6 dashboard through a bounded latest-frame signal.
+- Added Studio, Camera Focus, and Compact Controller layouts with truthful steering,
+  pedal, tracking, key, confidence, resolution, and FPS indicators.
+- Added a reliable external-browser workspace with explicit launch, arrange, focus,
+  and dashboard-restore controls. Optional WebEngine availability is isolated and does
+  not make the application depend on embedding.
+- Persisted window geometry/layout per user and extended sanitized diagnostics with
+  frozen/source mode, preview mode, game integration, URL, and window state.
+- Preserved the stable v1 camera, gesture, steering, calibration, command-dispatch,
+  emergency-release, recording, replay, CLI, and packaging paths.
+
+## 1.0.0 - 2026-07-27
 
 - Finalized the local hybrid gesture controller with closed fist for acceleration,
   naturally open palm for braking, and safe release on no hand.

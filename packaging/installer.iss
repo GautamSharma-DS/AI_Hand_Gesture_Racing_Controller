@@ -1,6 +1,6 @@
 [Setup]
 AppName=AI Hand Gesture Racing Controller
-AppVersion=1.0.0
+AppVersion=2.0.0-dev
 DefaultDirName={autopf}\AI Hand Gesture Racing Controller
 DefaultGroupName=AI Hand Gesture Racing Controller
 OutputBaseFilename=AIHandGestureRacingController-Setup

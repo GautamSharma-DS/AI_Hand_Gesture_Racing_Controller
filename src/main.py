@@ -157,12 +157,18 @@ class RacingControllerApplication:
         calibration_loaded: bool = False,
         runtime_settings: RuntimeSettings | None = None,
         status_callback: Callable[[str], None] | None = None,
+        frame_callback: Callable[[Any, dict[str, Any]], None] | None = None,
+        preview_mode: str = "standalone",
     ) -> None:
         self.config = config
         self.profile = load_profile(profile_path)
         self.calibration_loaded = calibration_loaded
         self.runtime_settings = runtime_settings
         self.status_callback = status_callback
+        self.frame_callback = frame_callback
+        if preview_mode not in {"standalone", "integrated", "disabled"}:
+            raise ValueError("preview_mode must be standalone, integrated, or disabled")
+        self.preview_mode = preview_mode
 
     def _report_status(self, status: str) -> None:
         """Publish lightweight lifecycle status to GUI callers."""
@@ -181,7 +187,7 @@ class RacingControllerApplication:
         steering_cfg, threshold_cfg = cfg["steering"], cfg["gestures"]["thresholds"]
         active_profile_key = str(steering_cfg.get("sensitivity_profile", "normal")).lower()
         dry_run = bool(cfg["application"]["dry_run"])
-        preview = bool(cfg["visualization"]["enabled"])
+        preview = bool(cfg["visualization"]["enabled"]) and self.preview_mode == "standalone"
         keyboard = KeyboardController(dry_run=dry_run)
         manager = CommandManager(
             keyboard,
@@ -692,6 +698,21 @@ class RacingControllerApplication:
                     )
                 if session_recorder:
                     session_recorder.write(rendered, processed.timestamp, steering, pedal)
+                if self.frame_callback:
+                    self.frame_callback(
+                        rendered,
+                        build_runtime_state(
+                            recognition=recognition,
+                            steering=steering,
+                            pedal=pedal,
+                            metrics=metrics,
+                            active_keys=keyboard.active_keys,
+                            dry_run=dry_run,
+                            hands_detected=len(hands.hands),
+                            camera_diagnostics=camera.diagnostics,
+                            profile_name=self.profile.name,
+                        ),
+                    )
                 if preview:
                     try:
                         cv2.imshow(
@@ -782,6 +803,42 @@ class RacingControllerApplication:
             except Exception:
                 LOGGER.exception("OpenCV window cleanup failed")
             LOGGER.info("Shutdown complete (%s); all active keys released", shutdown_reason)
+            self._report_status("stopped")
+
+
+def build_runtime_state(
+    recognition: RecognitionDiagnostics,
+    steering: Any,
+    pedal: Command,
+    metrics: PerformanceSnapshot,
+    active_keys: set[str],
+    dry_run: bool,
+    hands_detected: int,
+    camera_diagnostics: Any,
+    profile_name: str,
+) -> dict[str, Any]:
+    """Build the truthful controller state consumed by desktop presentation."""
+    gesture = recognition.final_gesture or recognition.deterministic_gesture or "idle"
+    return {
+        "gesture": gesture,
+        "action": pedal.value,
+        "confidence": float(recognition.confidence),
+        "tracking": hands_detected > 0,
+        "hands_detected": hands_detected,
+        "fps": float(metrics.fps),
+        "latency_ms": float(metrics.latency_ms),
+        "steering_value": float(steering.normalized_steering_value),
+        "steering_command": steering.command.value,
+        "pedal": pedal.value,
+        "active_keys": tuple(sorted(active_keys)),
+        "dry_run": dry_run,
+        "camera_index": camera_diagnostics.index,
+        "camera_backend": camera_diagnostics.backend,
+        "actual_resolution": tuple(camera_diagnostics.actual_resolution),
+        "processing_resolution": camera_diagnostics.processing_resolution,
+        "recognizer_mode": recognition.mode,
+        "profile_name": profile_name,
+    }
 
 
 def _opencv_gui_backend(cv2_module: Any) -> str:

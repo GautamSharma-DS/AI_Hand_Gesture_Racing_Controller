@@ -2,12 +2,18 @@
 
 import logging
 import sys
+import threading
 import traceback
 from pathlib import Path
 from typing import Any
 
 from src import __version__
 from src.diagnostics import export_diagnostics
+from src.game_integration import (
+    BrowserWorkspaceManager,
+    select_integration_mode,
+    webengine_available,
+)
 from src.game_profiles import GameManager
 from src.main import RacingControllerApplication, load_runtime_config
 from src.ml import GestureActionMapping
@@ -25,7 +31,7 @@ LOGGER = logging.getLogger(__name__)
 def _qt() -> dict[str, Any]:
     """Lazy-load PySide6 so CLI installations remain usable."""
     try:
-        from PySide6.QtCore import Qt, QThread, Signal
+        from PySide6.QtCore import QByteArray, Qt, QThread, Signal
         from PySide6.QtWidgets import (
             QApplication,
             QComboBox,
@@ -46,6 +52,7 @@ def _qt() -> dict[str, Any]:
         raise RuntimeError("Desktop GUI requires: pip install PySide6") from exc
     return {
         "Qt": Qt,
+        "QByteArray": QByteArray,
         "QThread": QThread,
         "Signal": Signal,
         "QApplication": QApplication,
@@ -71,12 +78,34 @@ def run_gui(config_path: Path | None = None) -> int:
     qt = _qt()
     QApplication, QMainWindow = qt["QApplication"], qt["QMainWindow"]
     QWidget, QTabWidget = qt["QWidget"], qt["QTabWidget"]
-    QVBoxLayout, QHBoxLayout = qt["QVBoxLayout"], qt["QHBoxLayout"]
+    QVBoxLayout = qt["QVBoxLayout"]
     QLabel, QPushButton, QComboBox = qt["QLabel"], qt["QPushButton"], qt["QComboBox"]
     QPlainTextEdit, QSlider = qt["QPlainTextEdit"], qt["QSlider"]
     QLineEdit, QSpinBox = qt["QLineEdit"], qt["QSpinBox"]
     QThread, Signal = qt["QThread"], qt["Signal"]
     QMessageBox = qt["QMessageBox"]
+    QByteArray = qt["QByteArray"]
+    PremiumDashboard = __import__(
+        "src.gui.dashboard", fromlist=["create_dashboard_class"]
+    ).create_dashboard_class()
+    ui_config = load_runtime_config(
+        type(
+            "UIArgs",
+            (),
+            {
+                "config": config_path,
+                "profile": resource_path("config/racing_limits.yaml"),
+                "calibration": None,
+                "camera_index": None,
+                "dry_run": True,
+                "live": False,
+                "no_preview": False,
+                "record": False,
+                "record_session": False,
+                "debug": False,
+            },
+        )()
+    )
 
     settings = RuntimeSettings()
     settings_store = UserSettingsStore()
@@ -87,11 +116,27 @@ def run_gui(config_path: Path | None = None) -> int:
 
         failed = Signal(str)
         status_changed = Signal(str)
+        frame_ready = Signal(object, object)
         finished_cleanly = Signal()
 
         def __init__(self, dry_run: bool) -> None:
             super().__init__()
             self.dry_run = dry_run
+            self._frame_pending = False
+            self._frame_lock = threading.Lock()
+
+        def publish_frame(self, frame: Any, state: dict[str, Any]) -> None:
+            """Queue at most one owned frame so GUI latency cannot accumulate."""
+            with self._frame_lock:
+                if self._frame_pending:
+                    return
+                self._frame_pending = True
+            self.frame_ready.emit(frame.copy(), state)
+
+        def frame_consumed(self) -> None:
+            """Allow the real-time thread to publish the next current frame."""
+            with self._frame_lock:
+                self._frame_pending = False
 
         def run(self) -> None:
             try:
@@ -112,6 +157,9 @@ def run_gui(config_path: Path | None = None) -> int:
                     },
                 )()
                 config = load_runtime_config(parser_args)
+                # Studio mode presents runtime state in native Qt controls. Keep the
+                # camera image clear while retaining landmarks and steering geometry.
+                config["visualization"]["draw_status"] = False
                 configure_logging(
                     Path(config["logging"]["config_file"]),
                     bool(config["application"]["debug"]),
@@ -124,6 +172,8 @@ def run_gui(config_path: Path | None = None) -> int:
                     parser_args.profile,
                     runtime_settings=settings,
                     status_callback=self.status_changed.emit,
+                    frame_callback=self.publish_frame,
+                    preview_mode="integrated",
                 ).run()
                 self.finished_cleanly.emit()
             except Exception as exc:
@@ -143,15 +193,36 @@ def run_gui(config_path: Path | None = None) -> int:
         def __init__(self) -> None:
             super().__init__()
             self.worker: ControllerWorker | None = None
-            self.setWindowTitle(f"AI Hand Gesture Racing Controller {__version__}")
-            self.resize(1180, 760)
+            self.last_runtime_state: dict[str, Any] = {}
+            self.setWindowTitle(f"AI Hand Gesture Racing Controller Pro {__version__}")
+            ui = ui_config["ui"]
+            self.setMinimumSize(int(ui["min_window_width"]), int(ui["min_window_height"]))
+            self.resize(1500, 860)
+            game = ui_config["game"]
+            self.workspace = BrowserWorkspaceManager(
+                str(game["launch_url"]), str(game["window_title_hint"])
+            )
+            self.integration_decision = select_integration_mode(
+                str(game["integration_mode"]), webengine_available()
+            )
             tabs = QTabWidget()
             self.setCentralWidget(tabs)
             self.logs = QPlainTextEdit()
             self.logs.setReadOnly(True)
             self.controller_status = QLabel("Controller: STOPPED")
+            self.dashboard = PremiumDashboard(user_settings.layout_mode)
+            self.logs.appendPlainText(self.integration_decision.reason)
+            tabs.addTab(self.dashboard, "Dashboard")
+            self.dashboard.start_test_requested.connect(lambda: self._start(True))
+            self.dashboard.start_live_requested.connect(self._start_live)
+            self.dashboard.stop_requested.connect(self._stop)
+            self.dashboard.emergency_requested.connect(self._emergency_stop)
+            self.dashboard.launch_game_requested.connect(self._launch_game)
+            self.dashboard.arrange_windows_requested.connect(self._arrange_windows)
+            self.dashboard.focus_game_requested.connect(self._focus_game)
+            self.dashboard.restore_dashboard_requested.connect(self._restore_dashboard)
+            self.dashboard.layout_changed.connect(self._save_layout)
             for name in (
-                "Dashboard",
                 "Camera",
                 "Calibration",
                 "Profiles",
@@ -169,40 +240,16 @@ def run_gui(config_path: Path | None = None) -> int:
                 "About",
             ):
                 tabs.addTab(self._page(name), name)
+            if user_settings.window_geometry:
+                self.restoreGeometry(
+                    QByteArray.fromBase64(user_settings.window_geometry.encode("ascii"))
+                )
 
         def _page(self, name: str) -> Any:
             page = QWidget()
             layout = QVBoxLayout(page)
             layout.addWidget(QLabel(f"<h2>{name}</h2>"))
-            if name == "Dashboard":
-                layout.addWidget(self.controller_status)
-                layout.addWidget(
-                    QLabel(
-                        f"Camera: {user_settings.selected_camera_id} | "
-                        f"Profile: {user_settings.selected_profile_id} | "
-                        "Recognizer: Hybrid deterministic + ML fallback"
-                    )
-                )
-                layout.addWidget(
-                    QLabel("CLOSED FIST = ACCELERATE | OPEN PALM = BRAKE | " "NO HAND = RELEASE")
-                )
-                start = QPushButton("Start Controller Test")
-                live = QPushButton("Start Controller (LIVE)")
-                stop = QPushButton("Stop Controller")
-                emergency = QPushButton("EMERGENCY STOP")
-                start.clicked.connect(lambda: self._start(True))
-                live.clicked.connect(self._start_live)
-                stop.clicked.connect(lambda: settings.set("shutdown_requested", True))
-                emergency.clicked.connect(self._emergency_stop)
-                start_row = QHBoxLayout()
-                start_row.addWidget(start)
-                start_row.addWidget(live)
-                safety_row = QHBoxLayout()
-                safety_row.addWidget(stop)
-                safety_row.addWidget(emergency)
-                layout.addLayout(start_row)
-                layout.addLayout(safety_row)
-            elif name == "Profiles":
+            if name == "Profiles":
                 combo = QComboBox()
                 combo.addItems(["easy", "normal", "pro"])
                 combo.currentTextChanged.connect(
@@ -380,20 +427,29 @@ def run_gui(config_path: Path | None = None) -> int:
             self.worker = ControllerWorker(dry_run)
             self.worker.failed.connect(self._controller_failed)
             self.worker.status_changed.connect(self._controller_status_changed)
-            self.worker.finished.connect(
-                lambda: self.controller_status.setText("Controller: STOPPED")
-            )
+            self.worker.frame_ready.connect(self._consume_frame)
+            self.worker.finished.connect(lambda: self._controller_status_changed("stopped"))
             self.controller_status.setText(
                 "Controller: TEST MODE" if dry_run else "Controller: LIVE"
             )
+            self.dashboard.set_controller_mode("TEST" if dry_run else "LIVE")
             self.worker.start()
+
+        def _consume_frame(self, frame: Any, state: dict[str, Any]) -> None:
+            self.last_runtime_state = state
+            self.dashboard.preview.set_frame(frame)
+            self.dashboard.update_state(state)
+            if self.worker:
+                self.worker.frame_consumed()
 
         def _controller_status_changed(self, status: str) -> None:
             self.controller_status.setText(f"Controller: {status.upper()}")
+            self.dashboard.set_controller_mode(status.upper())
             self.logs.appendPlainText(f"Controller: {status}")
 
         def _controller_failed(self, message: str) -> None:
             self.controller_status.setText("Controller: ERROR")
+            self.dashboard.set_controller_mode("ERROR")
             self.logs.appendPlainText(message)
             QMessageBox.critical(self, "Controller preview failed", message)
 
@@ -412,7 +468,48 @@ def run_gui(config_path: Path | None = None) -> int:
         def _emergency_stop(self) -> None:
             settings.set("emergency_stop", True)
             self.controller_status.setText("Controller: EMERGENCY STOP")
+            self.dashboard.set_controller_mode("EMERGENCY STOP")
             self.logs.appendPlainText("Emergency stop requested; releasing all keys.")
+
+        def _stop(self) -> None:
+            settings.set("shutdown_requested", True)
+            self.dashboard.set_controller_mode("STOPPING")
+
+        def _launch_game(self) -> None:
+            try:
+                status = self.workspace.launch()
+                display_status = "Browser launched"
+            except (OSError, RuntimeError, ValueError) as exc:
+                status = f"Game launch failed: {exc}"
+                display_status = "Not launched"
+            self.dashboard.game_status.setText(display_status)
+            self.logs.appendPlainText(status)
+
+        def _arrange_windows(self) -> None:
+            status = self.workspace.arrange(int(self.winId()))
+            display_status = (
+                "Arrangement ready"
+                if "side by side" in status
+                else "Window not detected" if "not found" in status else "Not launched"
+            )
+            self.dashboard.game_status.setText(display_status)
+            self.logs.appendPlainText(status)
+
+        def _focus_game(self) -> None:
+            status = self.workspace.focus_game()
+            self.dashboard.game_status.setText(
+                "Game focused" if status == "Game focused" else "Window not detected"
+            )
+            self.logs.appendPlainText(status)
+
+        def _restore_dashboard(self) -> None:
+            self.showNormal()
+            self.raise_()
+            self.activateWindow()
+
+        def _save_layout(self, value: str) -> None:
+            user_settings.layout_mode = value
+            settings_store.save(user_settings)
 
         def _select_game(self, profile_id: str) -> None:
             user_settings.selected_profile_id = profile_id
@@ -425,17 +522,50 @@ def run_gui(config_path: Path | None = None) -> int:
             settings_store.save(user_settings)
 
         def _export_diagnostics(self) -> None:
+            import cv2
+            import PySide6
+
+            screen = QApplication.primaryScreen()
+            screen_size = [screen.size().width(), screen.size().height()] if screen else []
             output = Path("output/diagnostics.json")
             export_diagnostics(
                 output,
-                {"selected_camera_id": user_settings.selected_camera_id},
+                {
+                    "selected_camera_id": user_settings.selected_camera_id,
+                    "requested_resolution": (
+                        ui_config["camera"]["requested_width"],
+                        ui_config["camera"]["requested_height"],
+                    ),
+                    "actual_resolution": self.last_runtime_state.get("actual_resolution", ()),
+                    "fps": self.last_runtime_state.get("fps", 0.0),
+                    "backend": self.last_runtime_state.get("camera_backend", "unavailable"),
+                },
                 user_settings.selected_profile_id,
                 Path("logs/controller.log"),
+                runtime_context={
+                    "preview_rendering_mode": "integrated_qt",
+                    "selected_layout_mode": user_settings.layout_mode,
+                    "game_integration_mode": self.integration_decision.mode,
+                    "embedded_browser_available": webengine_available(),
+                    "external_window_detected": self.workspace.game_handle is not None,
+                    "active_game_url": self.workspace.game_url,
+                    "application_window_geometry": [
+                        self.x(),
+                        self.y(),
+                        self.width(),
+                        self.height(),
+                    ],
+                    "qt_pyside_version": PySide6.__version__,
+                    "opencv_version": cv2.__version__,
+                    "screen_resolution": screen_size,
+                },
             )
             self.logs.appendPlainText(f"Diagnostics exported to {output}")
 
         def closeEvent(self, event: Any) -> None:
             settings.set("emergency_stop", True)
+            user_settings.window_geometry = bytes(self.saveGeometry().toBase64()).decode("ascii")
+            settings_store.save(user_settings)
             if self.worker:
                 self.worker.wait(3000)
             event.accept()

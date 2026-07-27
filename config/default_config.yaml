@@ -1,6 +1,6 @@
 application:
   name: AI Hand Gesture Racing Controller
-  version: 1.0.0
+  version: 2.0.0.dev0
   dry_run: true
   debug: false
 camera:
@@ -170,6 +170,20 @@ diagnostics:
   enabled: true
   camera_recommendation_interval_frames: 60
   performance_window: 20
+ui:
+  integrated_preview: true
+  camera_aspect_ratio: "16:9"
+  smooth_scaling: true
+  remember_window_geometry: true
+  default_layout: studio
+  min_window_width: 1100
+  min_window_height: 700
+game:
+  launch_url: "https://www.crazygames.com/game/racing-limits"
+  integration_mode: auto
+  preferred_browser: system
+  arrange_windows_on_launch: true
+  window_title_hint: Racing Limits
 machine_learning:
   enabled: true
   fallback_to_rule_based: true

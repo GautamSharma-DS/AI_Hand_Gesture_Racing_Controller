@@ -5,7 +5,30 @@ keyboard controls for an existing browser racing game. The primary profile targe
 **Racing Limits on CrazyGames**. This project does **not** recreate, clone, bundle, or
 modify Racing Limits.
 
-## Production release 1.0.0
+## Stable v1 and unreleased v2 desktop studio
+
+Version 1.0.0 remains the tagged stable release. The working tree currently contains
+the unreleased `2.0.0.dev0` desktop studio: a responsive PySide6 dashboard with the
+existing rendered camera/landmark frame integrated directly into a large 16:9 panel,
+truthful input-state gauges, and an external-browser game workspace.
+
+The controller requests 1280x720 capture and reports the resolution the device
+actually accepts. The processing copy may be smaller for low-latency inference; this
+does not reduce capture resolution. Qt uses smooth aspect-preserving display scaling
+and never stretches or crops the preview.
+
+Studio Mode places camera and tracking on the left and game-launch/window controls on
+the right. Camera Focus expands diagnostics; Compact Controller leaves more room for
+the external game. Window geometry and the selected layout are stored per user.
+
+Racing Limits is launched in the system browser by default. This is intentionally not
+described as embedding: an installed Qt WebEngine does not guarantee that a third-party
+Unity/WebGL game will reliably support audio, keyboard focus, cookies, fullscreen, or
+future site policy changes. Use **Launch Game**, then **Arrange Windows** or **Focus
+Game**. Direct embedding is isolated as an optional integration mode and falls back
+cleanly when WebEngine is unavailable.
+
+## Production vision engine
 
 The production vision engine negotiates an uncropped full camera frame, runs MediaPipe 0.10.21 on an
 optional aspect-preserving processing copy, assigns stable spatial steering roles,
@@ -45,6 +68,33 @@ flowchart LR
 
 The dependency boundary is deliberate: gesture code emits abstract commands; only
 `src/controller/` can emit keyboard events.
+
+```mermaid
+flowchart LR
+  C[CameraManager 1280x720 target] --> P[Single vision/control worker]
+  P --> R[Existing landmark + HUD renderer]
+  R -->|bounded latest frame signal| Q[Qt integrated preview]
+  P --> D[Central command dispatcher]
+  Q --- B[External browser workspace]
+```
+
+## Desktop studio
+
+```powershell
+python gui.py
+```
+
+Start with **Controller Test**, which never emits gameplay keys. **Start LIVE** retains
+the explicit warning and uses the same central dispatcher as the CLI. **Stop**,
+**Emergency Stop**, tracking loss, camera failure, and application shutdown release
+active keys. The integrated preview is the normal GUI path; the standalone OpenCV
+window remains available to CLI/diagnostic workflows.
+
+The default game URL is `https://www.crazygames.com/game/racing-limits`. Game
+compatibility depends on the site accepting the configured keyboard input. Click or
+focus the game after window arrangement. The application does not read vehicle speed,
+RPM, gear, or any other game telemetry; the dashboard displays only controller input
+state it actually knows.
 
 ## Requirements and Windows installation
 

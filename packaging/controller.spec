@@ -6,7 +6,11 @@ from pathlib import Path
 from PyInstaller.utils.hooks import collect_data_files, collect_submodules
 
 project_root = Path(SPECPATH).parent
-hiddenimports = collect_submodules("mediapipe") + collect_submodules("pynput")
+hiddenimports = (
+    collect_submodules("mediapipe")
+    + collect_submodules("pynput")
+    + ["src.gui.dashboard", "src.gui.preview"]
+)
 datas = (
     collect_data_files("mediapipe")
     + [

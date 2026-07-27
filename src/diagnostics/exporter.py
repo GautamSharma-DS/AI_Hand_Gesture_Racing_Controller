@@ -2,6 +2,7 @@
 
 import importlib.metadata
 import platform
+import sys
 from collections.abc import Mapping
 from datetime import datetime, timezone
 from pathlib import Path
@@ -43,6 +44,7 @@ def export_diagnostics(
     active_profile: str = "",
     log_path: Path | None = None,
     maximum_log_lines: int = 200,
+    runtime_context: Mapping[str, Any] | None = None,
 ) -> Path:
     """Write a sanitized, bounded diagnostics report."""
     recent_logs: list[str] = []
@@ -60,10 +62,12 @@ def export_diagnostics(
             "python": platform.python_version(),
             "platform": platform.platform(),
             "machine": platform.machine(),
+            "frozen": bool(getattr(sys, "frozen", False)),
         },
         "dependencies": dependency_versions(),
         "camera": sanitize(dict(camera_config or {})),
         "active_profile": active_profile,
+        "runtime": sanitize(dict(runtime_context or {})),
         "recent_logs": recent_logs,
         "privacy": "Local diagnostics only; credentials and personal files are excluded.",
     }

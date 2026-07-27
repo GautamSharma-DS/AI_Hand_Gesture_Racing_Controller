@@ -18,6 +18,8 @@ class UserSettings:
     selected_profile_id: str = "generic_wasd"
     test_mode: bool = True
     theme: str = "Dark"
+    layout_mode: str = "studio"
+    window_geometry: str = ""
 
     @classmethod
     def from_mapping(cls, value: dict[str, Any]) -> "UserSettings":
@@ -27,19 +29,28 @@ class UserSettings:
         selected_camera = value.get("selected_camera_id", "camera-0")
         selected_profile = value.get("selected_profile_id", "generic_wasd")
         theme = value.get("theme", "Dark")
+        layout_mode = value.get("layout_mode", "studio")
+        window_geometry = value.get("window_geometry", "")
         for name, item in (
             ("selected_camera_id", selected_camera),
             ("selected_profile_id", selected_profile),
             ("theme", theme),
+            ("layout_mode", layout_mode),
         ):
             if not isinstance(item, str) or not item.strip():
                 raise ValueError(f"{name} must be a non-empty string")
+        if layout_mode not in {"studio", "camera_focus", "compact"}:
+            raise ValueError("layout_mode must be studio, camera_focus, or compact")
+        if not isinstance(window_geometry, str):
+            raise ValueError("window_geometry must be a string")
         return cls(
             first_run_completed=bool(value.get("first_run_completed", False)),
             selected_camera_id=selected_camera,
             selected_profile_id=selected_profile,
             test_mode=bool(value.get("test_mode", True)),
             theme=theme,
+            layout_mode=layout_mode,
+            window_geometry=window_geometry,
         )
 
 

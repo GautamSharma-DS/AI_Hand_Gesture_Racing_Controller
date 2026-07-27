@@ -2,6 +2,7 @@
 
 from copy import deepcopy
 from typing import Any
+from urllib.parse import urlparse
 
 from src.exceptions import ConfigurationError
 
@@ -107,3 +108,21 @@ def validate_config(config: dict[str, Any]) -> None:
         raise ConfigurationError(
             "machine_learning.dataset_minimum_feature_distance cannot be negative"
         )
+    ui = config.get("ui", {})
+    if ui.get("default_layout", "studio") not in {
+        "studio",
+        "camera_focus",
+        "compact",
+    }:
+        raise ConfigurationError("ui.default_layout is invalid")
+    if int(ui.get("min_window_width", 1100)) < 900:
+        raise ConfigurationError("ui.min_window_width must be at least 900")
+    if int(ui.get("min_window_height", 700)) < 600:
+        raise ConfigurationError("ui.min_window_height must be at least 600")
+    game = config.get("game", {})
+    game_url = str(game.get("launch_url", "https://www.crazygames.com/game/racing-limits"))
+    parsed_url = urlparse(game_url)
+    if parsed_url.scheme not in {"http", "https"} or not parsed_url.netloc:
+        raise ConfigurationError("game.launch_url must be an HTTP(S) URL")
+    if game.get("integration_mode", "auto") not in {"auto", "external", "embedded"}:
+        raise ConfigurationError("game.integration_mode is invalid")

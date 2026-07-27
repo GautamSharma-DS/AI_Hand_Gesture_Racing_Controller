@@ -20,3 +20,24 @@ python -m mypy src
 python -m compileall -q src scripts tests gui.py run.py
 python -m PyInstaller --clean --noconfirm packaging/controller.spec
 ```
+# Integrated-preview development
+
+Keep camera/inference work out of the Qt event loop. GUI mode passes
+`preview_mode="integrated"` and a frame callback into
+`RacingControllerApplication`; CLI mode retains the standalone OpenCV preview.
+The callback receives the same rendered frame and state used by control logic.
+
+The Qt bridge is deliberately bounded to one pending frame. Do not replace it with an
+unbounded queue. `bgr_frame_to_qimage` validates three-channel BGR input, converts once
+to RGB, and calls `QImage.copy()` to detach from NumPy lifetime.
+
+Browser integration must remain optional and honest. `auto` uses the external browser.
+Do not import Qt WebEngine at module load or add it to packaging unless a real
+WebGL/audio/input/fullscreen acceptance matrix is completed.
+
+Run `pytest`, `ruff check .`, `black --check .`, `mypy src`, and compileall before a
+build. Build with:
+
+```powershell
+pyinstaller --clean --noconfirm packaging/controller.spec
+```

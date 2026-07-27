@@ -21,3 +21,22 @@ python scripts/calibrate_controller.py --force
 python run.py --dry-run --calibration data/calibration/default.yaml
 python run.py --live --calibration data/calibration/default.yaml
 ```
+# Version 2 Studio workflow
+
+Run `python gui.py`, choose **Studio Mode**, and start **Controller Test**. The left
+camera card shows the real annotated controller frame, gesture, action, confidence,
+tracking state, FPS, actual device resolution, and camera index. The bottom bar shows
+input state only; it is not vehicle telemetry.
+
+Use **Launch Game** to open Racing Limits in your system browser. Once its window is
+visible, choose **Arrange Windows** for a camera-left/game-right desktop or **Focus
+Game** before starting LIVE input. **Restore Dashboard** returns focus to the app.
+Windows may deny a focus request; clicking the game is always a safe fallback.
+
+Controller Test is dry-run. LIVE requires confirmation. Closed fist accelerates, open
+palm brakes, no hand releases, and two-hand steering is unchanged. Stop or Emergency
+Stop before switching applications if there is any uncertainty.
+
+The application requests 1280x720 but cameras may return 960x540 or 640x480. The
+actual value is shown in the camera card. More pixels do not increase a camera's
+physical field of view.
