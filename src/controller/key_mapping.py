@@ -24,9 +24,15 @@ def resolve_key(name: str) -> Any:
 
 
 def validate_mapping(mapping: dict[str, str]) -> dict[str, str]:
-    """Validate required profile actions."""
+    """Validate required actions and mutually exclusive key bindings."""
     required = {"accelerate", "brake", "left", "right"}
     missing = required - mapping.keys()
     if missing:
         raise InvalidKeyMappingError(f"Missing key mappings: {sorted(missing)}")
-    return {action: validate_key_name(name) for action, name in mapping.items()}
+    normalized = {action: validate_key_name(name) for action, name in mapping.items()}
+    for first, second in (("accelerate", "brake"), ("left", "right")):
+        if normalized[first] == normalized[second]:
+            raise InvalidKeyMappingError(
+                f"Conflicting mappings: {first} and {second} both use {normalized[first]!r}"
+            )
+    return normalized

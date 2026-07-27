@@ -1,17 +1,25 @@
 # -*- mode: python ; coding: utf-8 -*-
 """PyInstaller build definition for CLI and GUI-compatible release."""
 
+from pathlib import Path
+
 from PyInstaller.utils.hooks import collect_data_files, collect_submodules
 
+project_root = Path(SPECPATH).parent
 hiddenimports = collect_submodules("mediapipe") + collect_submodules("pynput")
 datas = (
     collect_data_files("mediapipe")
-    + [("config", "config"), ("plugins", "plugins"), ("docs", "docs")]
+    + [
+        (str(project_root / "config"), "config"),
+        (str(project_root / "plugins"), "plugins"),
+        (str(project_root / "docs"), "docs"),
+        (str(project_root / "models" / "trained"), "models/trained"),
+    ]
 )
 
 analysis = Analysis(
-    ["gui.py"],
-    pathex=[],
+    [str(project_root / "gui.py")],
+    pathex=[str(project_root)],
     binaries=[],
     datas=datas,
     hiddenimports=hiddenimports,

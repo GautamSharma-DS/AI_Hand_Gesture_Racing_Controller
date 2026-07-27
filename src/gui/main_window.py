@@ -1,14 +1,25 @@
 """Nonblocking PySide6 desktop control center."""
 
+import logging
 import sys
+import traceback
 from pathlib import Path
 from typing import Any
 
+from src import __version__
+from src.diagnostics import export_diagnostics
 from src.game_profiles import GameManager
 from src.main import RacingControllerApplication, load_runtime_config
+from src.ml import GestureActionMapping
+from src.utils.file_handler import atomic_write_text
+from src.utils.logger import configure_logging, log_directory
+from src.utils.resources import editable_config_path, resource_path
 from src.utils.runtime_settings import RuntimeSettings
+from src.utils.user_settings import UserSettingsStore
 
 from .themes import THEMES, stylesheet
+
+LOGGER = logging.getLogger(__name__)
 
 
 def _qt() -> dict[str, Any]:
@@ -22,6 +33,7 @@ def _qt() -> dict[str, Any]:
             QLabel,
             QLineEdit,
             QMainWindow,
+            QMessageBox,
             QPlainTextEdit,
             QPushButton,
             QSlider,
@@ -41,6 +53,7 @@ def _qt() -> dict[str, Any]:
         "QHBoxLayout": QHBoxLayout,
         "QLabel": QLabel,
         "QMainWindow": QMainWindow,
+        "QMessageBox": QMessageBox,
         "QLineEdit": QLineEdit,
         "QPlainTextEdit": QPlainTextEdit,
         "QPushButton": QPushButton,
@@ -52,8 +65,9 @@ def _qt() -> dict[str, Any]:
     }
 
 
-def run_gui(config_path: Path = Path("config/default_config.yaml")) -> int:
+def run_gui(config_path: Path | None = None) -> int:
     """Create and run the desktop GUI."""
+    config_path = config_path or resource_path("config/default_config.yaml")
     qt = _qt()
     QApplication, QMainWindow = qt["QApplication"], qt["QMainWindow"]
     QWidget, QTabWidget = qt["QWidget"], qt["QTabWidget"]
@@ -62,14 +76,22 @@ def run_gui(config_path: Path = Path("config/default_config.yaml")) -> int:
     QPlainTextEdit, QSlider = qt["QPlainTextEdit"], qt["QSlider"]
     QLineEdit, QSpinBox = qt["QLineEdit"], qt["QSpinBox"]
     QThread, Signal = qt["QThread"], qt["Signal"]
+    QMessageBox = qt["QMessageBox"]
 
     settings = RuntimeSettings()
+    settings_store = UserSettingsStore()
+    user_settings = settings_store.load()
 
     class ControllerWorker(QThread):  # type: ignore[misc,valid-type]
         """Run the OpenCV controller away from the Qt event loop."""
 
         failed = Signal(str)
+        status_changed = Signal(str)
         finished_cleanly = Signal()
+
+        def __init__(self, dry_run: bool) -> None:
+            super().__init__()
+            self.dry_run = dry_run
 
         def run(self) -> None:
             try:
@@ -78,11 +100,11 @@ def run_gui(config_path: Path = Path("config/default_config.yaml")) -> int:
                     (),
                     {
                         "config": config_path,
-                        "profile": Path("config/racing_limits.yaml"),
+                        "profile": resource_path("config/racing_limits.yaml"),
                         "calibration": None,
                         "camera_index": None,
-                        "dry_run": True,
-                        "live": False,
+                        "dry_run": self.dry_run,
+                        "live": not self.dry_run,
                         "no_preview": False,
                         "record": False,
                         "record_session": False,
@@ -90,12 +112,30 @@ def run_gui(config_path: Path = Path("config/default_config.yaml")) -> int:
                     },
                 )()
                 config = load_runtime_config(parser_args)
+                configure_logging(
+                    Path(config["logging"]["config_file"]),
+                    bool(config["application"]["debug"]),
+                )
+                config["machine_learning"]["action_mapping"] = str(
+                    editable_config_path("gesture_actions.yaml")
+                )
                 RacingControllerApplication(
-                    config, parser_args.profile, runtime_settings=settings
+                    config,
+                    parser_args.profile,
+                    runtime_settings=settings,
+                    status_callback=self.status_changed.emit,
                 ).run()
                 self.finished_cleanly.emit()
             except Exception as exc:
-                self.failed.emit(str(exc))
+                details = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
+                LOGGER.exception("Controller preview worker failed")
+                self.failed.emit(
+                    "Controller Test could not start.\n\n"
+                    f"{type(exc).__name__}: {exc}\n\n"
+                    f"See the Logs page and {log_directory() / 'controller.log'} "
+                    "for details.\n\n"
+                    f"{details}"
+                )
 
     class MainWindow(QMainWindow):  # type: ignore[misc,valid-type]
         """Tabbed desktop dashboard sharing core services with the CLI."""
@@ -103,12 +143,13 @@ def run_gui(config_path: Path = Path("config/default_config.yaml")) -> int:
         def __init__(self) -> None:
             super().__init__()
             self.worker: ControllerWorker | None = None
-            self.setWindowTitle("AI Hand Gesture Racing Controller")
+            self.setWindowTitle(f"AI Hand Gesture Racing Controller {__version__}")
             self.resize(1180, 760)
             tabs = QTabWidget()
             self.setCentralWidget(tabs)
             self.logs = QPlainTextEdit()
             self.logs.setReadOnly(True)
+            self.controller_status = QLabel("Controller: STOPPED")
             for name in (
                 "Dashboard",
                 "Camera",
@@ -134,13 +175,33 @@ def run_gui(config_path: Path = Path("config/default_config.yaml")) -> int:
             layout = QVBoxLayout(page)
             layout.addWidget(QLabel(f"<h2>{name}</h2>"))
             if name == "Dashboard":
-                row = QHBoxLayout()
-                start, stop = QPushButton("Start Dry Run"), QPushButton("Stop")
-                start.clicked.connect(self._start)
+                layout.addWidget(self.controller_status)
+                layout.addWidget(
+                    QLabel(
+                        f"Camera: {user_settings.selected_camera_id} | "
+                        f"Profile: {user_settings.selected_profile_id} | "
+                        "Recognizer: Hybrid deterministic + ML fallback"
+                    )
+                )
+                layout.addWidget(
+                    QLabel("CLOSED FIST = ACCELERATE | OPEN PALM = BRAKE | " "NO HAND = RELEASE")
+                )
+                start = QPushButton("Start Controller Test")
+                live = QPushButton("Start Controller (LIVE)")
+                stop = QPushButton("Stop Controller")
+                emergency = QPushButton("EMERGENCY STOP")
+                start.clicked.connect(lambda: self._start(True))
+                live.clicked.connect(self._start_live)
                 stop.clicked.connect(lambda: settings.set("shutdown_requested", True))
-                row.addWidget(start)
-                row.addWidget(stop)
-                layout.addLayout(row)
+                emergency.clicked.connect(self._emergency_stop)
+                start_row = QHBoxLayout()
+                start_row.addWidget(start)
+                start_row.addWidget(live)
+                safety_row = QHBoxLayout()
+                safety_row.addWidget(stop)
+                safety_row.addWidget(emergency)
+                layout.addLayout(start_row)
+                layout.addLayout(safety_row)
             elif name == "Profiles":
                 combo = QComboBox()
                 combo.addItems(["easy", "normal", "pro"])
@@ -153,14 +214,39 @@ def run_gui(config_path: Path = Path("config/default_config.yaml")) -> int:
                 profiles = GameManager().discover()
                 for profile_id, profile in profiles.items():
                     combo.addItem(profile.name, profile_id)
+                selected_index = combo.findData(user_settings.selected_profile_id)
+                if selected_index >= 0:
+                    combo.setCurrentIndex(selected_index)
                 combo.currentIndexChanged.connect(
-                    lambda index: settings.set("game.profile", combo.itemData(index))
+                    lambda index: self._select_game(str(combo.itemData(index)))
                 )
                 layout.addWidget(combo)
             elif name == "Camera":
+                layout.addWidget(QLabel(f"Selected: {user_settings.selected_camera_id}"))
+                layout.addWidget(
+                    QLabel(
+                        "Camera health is shown in the controller preview. Start failures and "
+                        "disconnects are reported explicitly and trigger safe key release."
+                    )
+                )
                 next_camera = QPushButton("Switch to next camera")
                 next_camera.clicked.connect(lambda: settings.set("camera.next", True))
                 layout.addWidget(next_camera)
+            elif name == "Calibration":
+                layout.addWidget(
+                    QLabel(
+                        "Calibration is optional. The guided webcam flow measures neutral and "
+                        "left/right range, hand distance, open palm, and relaxed fist."
+                    )
+                )
+                launch = QPushButton("Start Webcam Calibration")
+                launch.clicked.connect(
+                    lambda: self._launch_tool(
+                        "scripts/calibrate_controller.py",
+                        ["--force", "--output", "data/calibration/default.yaml"],
+                    )
+                )
+                layout.addWidget(launch)
             elif name == "Session Replay":
                 slider = QSlider(qt["Qt"].Horizontal)
                 layout.addWidget(QLabel("Timeline"))
@@ -211,7 +297,7 @@ def run_gui(config_path: Path = Path("config/default_config.yaml")) -> int:
                 layout.addWidget(refresh)
                 layout.addWidget(view)
             elif name == "Action Mapping":
-                mapping_path = Path("config/gesture_actions.yaml")
+                mapping_path = editable_config_path("gesture_actions.yaml")
                 layout.addWidget(
                     QLabel("Locked pedals: CLOSED FIST = ACCELERATE | OPEN PALM = BRAKE")
                 )
@@ -224,31 +310,53 @@ def run_gui(config_path: Path = Path("config/default_config.yaml")) -> int:
                     try:
                         import yaml
 
-                        yaml.safe_load(editor.toPlainText())
-                        mapping_path.write_text(editor.toPlainText(), encoding="utf-8")
+                        mapping = GestureActionMapping.from_mapping(
+                            yaml.safe_load(editor.toPlainText())
+                        )
+                        mapping.validate()
+                        atomic_write_text(mapping_path, editor.toPlainText())
                         self.logs.appendPlainText("Saved gesture action mapping.")
                     except (OSError, ValueError, yaml.YAMLError) as exc:
                         self.logs.appendPlainText(f"Mapping was not saved: {exc}")
 
                 save.clicked.connect(save_mapping)
+                reset = QPushButton("Reset Mapping to Defaults")
+
+                def reset_mapping() -> None:
+                    import yaml
+
+                    defaults = resource_path("config/gesture_actions.yaml").read_text(
+                        encoding="utf-8"
+                    )
+                    mapping = GestureActionMapping.from_mapping(yaml.safe_load(defaults))
+                    mapping.save(mapping_path)
+                    editor.setPlainText(defaults)
+                    self.logs.appendPlainText("Gesture mapping reset to release defaults.")
+
+                reset.clicked.connect(reset_mapping)
                 layout.addWidget(editor)
                 layout.addWidget(save)
+                layout.addWidget(reset)
             elif name == "Themes":
                 combo = QComboBox()
                 combo.addItems(list(THEMES))
-                combo.currentTextChanged.connect(
-                    lambda value: QApplication.instance().setStyleSheet(stylesheet(value))
-                )
+                combo.setCurrentText(user_settings.theme)
+                combo.currentTextChanged.connect(self._select_theme)
                 layout.addWidget(combo)
             elif name == "Logs":
                 layout.addWidget(self.logs)
             elif name == "About":
                 layout.addWidget(
                     QLabel(
+                        f"Version {__version__}<br>"
                         "Privacy-first local computer vision. No telemetry, cloud service, "
-                        "or automatic network discovery."
+                        "or automatic network discovery.<br>"
+                        "Game compatibility depends on accepting keyboard input."
                     )
                 )
+                diagnostics = QPushButton("Export Sanitized Diagnostics")
+                diagnostics.clicked.connect(self._export_diagnostics)
+                layout.addWidget(diagnostics)
             else:
                 layout.addWidget(QLabel("Settings update the shared runtime configuration bus."))
             layout.addStretch()
@@ -262,22 +370,88 @@ def run_gui(config_path: Path = Path("config/default_config.yaml")) -> int:
             else:
                 self.logs.appendPlainText("Enter a gesture label before recording.")
 
-        def _start(self) -> None:
+        def _start(self, dry_run: bool) -> None:
             if self.worker and self.worker.isRunning():
+                self.logs.appendPlainText("Controller is already running.")
                 return
             settings.set("shutdown_requested", False)
-            self.worker = ControllerWorker()
-            self.worker.failed.connect(self.logs.appendPlainText)
+            settings.set("emergency_stop", False)
+            settings.set("game.profile", user_settings.selected_profile_id)
+            self.worker = ControllerWorker(dry_run)
+            self.worker.failed.connect(self._controller_failed)
+            self.worker.status_changed.connect(self._controller_status_changed)
+            self.worker.finished.connect(
+                lambda: self.controller_status.setText("Controller: STOPPED")
+            )
+            self.controller_status.setText(
+                "Controller: TEST MODE" if dry_run else "Controller: LIVE"
+            )
             self.worker.start()
 
+        def _controller_status_changed(self, status: str) -> None:
+            self.controller_status.setText(f"Controller: {status.upper()}")
+            self.logs.appendPlainText(f"Controller: {status}")
+
+        def _controller_failed(self, message: str) -> None:
+            self.controller_status.setText("Controller: ERROR")
+            self.logs.appendPlainText(message)
+            QMessageBox.critical(self, "Controller preview failed", message)
+
+        def _start_live(self) -> None:
+            answer = QMessageBox.warning(
+                self,
+                "Enable live keyboard output?",
+                "Live mode sends keys to the focused game. Verify test mode first. "
+                "Q, Escape, Stop, and Emergency Stop release all keys.",
+                QMessageBox.Yes | QMessageBox.Cancel,
+                QMessageBox.Cancel,
+            )
+            if answer == QMessageBox.Yes:
+                self._start(False)
+
+        def _emergency_stop(self) -> None:
+            settings.set("emergency_stop", True)
+            self.controller_status.setText("Controller: EMERGENCY STOP")
+            self.logs.appendPlainText("Emergency stop requested; releasing all keys.")
+
+        def _select_game(self, profile_id: str) -> None:
+            user_settings.selected_profile_id = profile_id
+            settings_store.save(user_settings)
+            settings.set("game.profile", profile_id)
+
+        def _select_theme(self, value: str) -> None:
+            QApplication.instance().setStyleSheet(stylesheet(value))
+            user_settings.theme = value
+            settings_store.save(user_settings)
+
+        def _export_diagnostics(self) -> None:
+            output = Path("output/diagnostics.json")
+            export_diagnostics(
+                output,
+                {"selected_camera_id": user_settings.selected_camera_id},
+                user_settings.selected_profile_id,
+                Path("logs/controller.log"),
+            )
+            self.logs.appendPlainText(f"Diagnostics exported to {output}")
+
         def closeEvent(self, event: Any) -> None:
-            settings.set("shutdown_requested", True)
+            settings.set("emergency_stop", True)
             if self.worker:
                 self.worker.wait(3000)
             event.accept()
 
     app = QApplication.instance() or QApplication(sys.argv)
-    app.setStyleSheet(stylesheet("Dark"))
+    app.setStyleSheet(stylesheet(user_settings.theme))
     window = MainWindow()
     window.show()
+    if not user_settings.first_run_completed:
+        QMessageBox.information(
+            window,
+            "Welcome",
+            "A safe Generic WASD profile and controller test mode are selected. "
+            "Closed fist accelerates; open palm brakes; removing your hand releases controls. "
+            "Calibration is optional.",
+        )
+        user_settings.first_run_completed = True
+        settings_store.save(user_settings)
     return int(app.exec())

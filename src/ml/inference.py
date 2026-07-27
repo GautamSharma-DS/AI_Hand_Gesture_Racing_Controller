@@ -8,16 +8,17 @@ from pathlib import Path
 from typing import Any
 
 from src.hand_tracking import DetectedHand
+from src.utils.resources import application_root
 
 from .features import HandFeatureExtractor
 
 LOGGER = logging.getLogger(__name__)
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 
-def resolve_model_path(path: Path, project_root: Path = PROJECT_ROOT) -> Path:
+def resolve_model_path(path: Path, project_root: Path | None = None) -> Path:
     """Resolve configured artifacts from the project root, independent of cwd."""
-    return path.resolve() if path.is_absolute() else (project_root / path).resolve()
+    root = project_root or application_root()
+    return path.resolve() if path.is_absolute() else (root / path).resolve()
 
 
 @dataclass(frozen=True)

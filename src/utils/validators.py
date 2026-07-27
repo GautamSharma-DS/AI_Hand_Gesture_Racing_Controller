@@ -68,6 +68,10 @@ def validate_config(config: dict[str, Any]) -> None:
         raise ConfigurationError("visualization.panel_alpha must be in (0, 1]")
     if float(visualization["ui_scale"]) <= 0:
         raise ConfigurationError("visualization.ui_scale must be positive")
+    if int(visualization.get("preview_width", 480)) < 160:
+        raise ConfigurationError("visualization.preview_width must be at least 160")
+    if int(visualization.get("preview_height", 270)) < 90:
+        raise ConfigurationError("visualization.preview_height must be at least 90")
     if "calibration" not in config or int(config["calibration"]["samples_per_stage"]) < 10:
         raise ConfigurationError("calibration.samples_per_stage must be at least 10")
     if config["accessibility"]["steering_mode"] not in {"single_hand", "two_hand"}:

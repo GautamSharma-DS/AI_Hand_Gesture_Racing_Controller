@@ -134,6 +134,10 @@ controller:
 visualization:
   enabled: true
   window_name: AI Hand Gesture Racing Controller
+  preview_width: 480
+  preview_height: 270
+  preview_x: 20
+  preview_y: 60
   draw_landmarks: true
   draw_status: true
   ui_scale: 1.0

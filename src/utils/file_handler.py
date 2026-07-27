@@ -1,6 +1,8 @@
 """YAML and JSON file helpers."""
 
 import json
+import os
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -17,9 +19,8 @@ def load_yaml(path: Path) -> dict[str, Any]:
 
 
 def save_json(path: Path, value: dict[str, Any]) -> None:
-    """Atomically-enough save JSON after ensuring its directory."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(value, indent=2), encoding="utf-8")
+    """Atomically save JSON after ensuring its directory."""
+    atomic_write_text(path, json.dumps(value, indent=2))
 
 
 def load_json(path: Path) -> dict[str, Any]:
@@ -28,3 +29,20 @@ def load_json(path: Path) -> dict[str, Any]:
     if not isinstance(value, dict):
         raise ValueError(f"{path} must contain an object")
     return value
+
+
+def atomic_write_text(path: Path, content: str) -> None:
+    """Replace a text file atomically without exposing a partial write."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    descriptor, temporary_name = tempfile.mkstemp(
+        prefix=f".{path.name}.", suffix=".tmp", dir=path.parent
+    )
+    temporary_path = Path(temporary_name)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as stream:
+            stream.write(content)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary_path, path)
+    finally:
+        temporary_path.unlink(missing_ok=True)

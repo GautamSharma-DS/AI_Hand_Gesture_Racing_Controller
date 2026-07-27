@@ -11,13 +11,29 @@ from types import TracebackType
 
 import yaml
 
+from .resources import user_config_directory
+
+
+def log_directory() -> Path:
+    """Return a writable log directory in source and frozen execution."""
+    if getattr(sys, "frozen", False):
+        return user_config_directory() / "logs"
+    return Path("logs")
+
 
 def configure_logging(config_path: Path, debug: bool = False) -> None:
     """Configure logging from YAML, ensuring runtime directories exist."""
-    Path("logs").mkdir(exist_ok=True)
+    logs = log_directory()
+    logs.mkdir(parents=True, exist_ok=True)
     if config_path.exists():
         with config_path.open(encoding="utf-8") as stream:
-            logging.config.dictConfig(yaml.safe_load(stream))
+            configuration = yaml.safe_load(stream)
+        if getattr(sys, "frozen", False):
+            handlers = configuration.get("handlers", {})
+            file_handler = handlers.get("file")
+            if isinstance(file_handler, dict):
+                file_handler["filename"] = str(logs / "controller.log")
+        logging.config.dictConfig(configuration)
     else:
         logging.basicConfig(level=logging.DEBUG if debug else logging.INFO)
     if debug:
@@ -40,7 +56,7 @@ def _crash_handler(
     if issubclass(exception_type, KeyboardInterrupt):
         sys.__excepthook__(exception_type, exception, traceback_object)
         return
-    crash_directory = Path("logs/crashes")
+    crash_directory = log_directory() / "crashes"
     crash_directory.mkdir(parents=True, exist_ok=True)
     path = crash_directory / f"crash_{datetime.now():%Y%m%d_%H%M%S}.log"
     report = [

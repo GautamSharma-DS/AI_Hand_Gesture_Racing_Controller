@@ -5,9 +5,9 @@ keyboard controls for an existing browser racing game. The primary profile targe
 **Racing Limits on CrazyGames**. This project does **not** recreate, clone, bundle, or
 modify Racing Limits.
 
-## Version 2 vision engine
+## Production release 1.0.0
 
-Version 2 negotiates an uncropped full camera frame, runs MediaPipe 0.10.21 on an
+The production vision engine negotiates an uncropped full camera frame, runs MediaPipe 0.10.21 on an
 optional aspect-preserving processing copy, assigns stable spatial steering roles,
 persists brief hand loss, smooths palm centers and circular angles, rejects implausible
 jumps, and uses hysteresis for direction changes. Part 2 adds staged webcam calibration,
@@ -27,7 +27,8 @@ output.
 - OpenCV capture and MediaPipe Hands detection
 - Full-frame backend/resolution negotiation with uncropped, aspect-safe preview scaling
 - Two-hand virtual-wheel steering with calibration, inversion, dead zone, and smoothing
-- Configurable two-hand vertical gestures: both hands high accelerate; both low brake
+- Hybrid pedal recognition: a relaxed closed fist accelerates and a naturally open
+  palm brakes; ML only assists ambiguous/additional gestures
 - Frame-based command debounce and tracking-loss release timeout
 - Exact keyboard state management with no duplicate presses and unconditional cleanup
 - Dry-run preview, landmarks, angle, commands, keys, FPS, latency, screenshots, recording
@@ -64,8 +65,9 @@ activate again. The setting applies only to that PowerShell process.
 
 ## Calibrate and run
 
-The calibrator shows the webcam and guides camera validation, neutral, left, right,
-accelerator, brake, and review stages. Hold each pose steadily, press Space to collect,
+The optional calibrator shows the webcam and guides camera validation, neutral, left,
+right, comfortable distance, open palm, closed fist, and review stages. Hold each pose
+steadily, press Space to collect,
 R to retry the current stage, Q/Esc to cancel, and S to save at review.
 
 ```powershell
@@ -155,14 +157,18 @@ python gui.py
 ```
 
 The PySide6 application provides Dashboard, Camera, Calibration, Profiles, Game
-Selection, Performance, Session Replay, Logs, Configuration, Themes, and About pages.
+Selection, gesture/action mapping, Performance, ML dataset/model tools, Session Replay,
+Logs, Configuration, Themes, and About pages. Controller Test is the safe default;
+LIVE mode requires an explicit confirmation. Stop, Emergency Stop, window close, Q,
+Escape, Ctrl+C, camera failure, and exceptions converge on central key cleanup.
 Controller work runs outside the Qt event loop and runtime settings are published over
 a thread-safe in-process bus. See [GUI guide](docs/gui_guide.md).
 
 ## Game plugins
 
-Built-in declarative profiles cover Racing Limits, Euro Truck Simulator 2, American
-Truck Simulator, Forza Horizon, and Need for Speed. Add future games with only
+Built-in declarative profiles cover generic WASD, generic arrow keys, Racing Limits,
+Euro Truck Simulator 2, American Truck Simulator, Forza Horizon, and Need for Speed.
+These are configurable keyboard templates, not claims of official compatibility. Add games with only
 `plugins/<game_id>/game.yaml`; see the [plugin guide](docs/plugin_guide.md). Actual game
 key bindings must always be verified in-game.
 
@@ -188,7 +194,10 @@ read the [privacy and security policy](docs/privacy.md).
 
 ## Controls and configuration
 
-The proposed defaults are Up=accelerate, Down=brake/reverse, Left/Right=steering.
+The locked gesture defaults are **closed fist → accelerate**, **open palm → brake**,
+and **no hand → release all pedal controls**. Accelerator and brake are mutually
+exclusive. The generic Arrow profile uses Up=accelerate, Down=brake/reverse and
+Left/Right=steering; the safe first-run profile is generic WASD.
 Actual controls are owned by the browser game and must be manually verified. To use
 WASD, edit `config/racing_limits.yaml`:
 
@@ -200,11 +209,12 @@ key_mapping:
   right: d
 ```
 
-The primary gesture mode uses smoothed palm centers as wheel grips. Tilting their
-connecting line steers. Both grips above `accelerate_y` accelerate; both below
-`brake_y` brake. One-hand steering is disabled by default because it can produce unsafe
-direction changes. Tune all thresholds, camera properties, smoothing, visualization,
-recording, and tracking timeout in `config/default_config.yaml`.
+The primary steering mode uses smoothed palm centers as wheel grips. Tilting their
+connecting line steers. Deterministic, normalized finger geometry gives basic pedals
+one-frame response; state-aware frame hysteresis ignores isolated noise. One-hand
+steering is disabled by default because it can produce unsafe direction changes. Tune
+thresholds, camera properties, smoothing, visualization, recording, and tracking
+release in `config/default_config.yaml`.
 
 ## Quality checks
 
@@ -257,6 +267,19 @@ Common diagnostics:
   `requirements.txt`.
 - Direct-script import errors: run from the project root; the shared script bootstrap
   removes the need to set `PYTHONPATH`.
+
+## Packaging, contributing, and license
+
+Build the Windows executable with
+`python -m PyInstaller --clean --noconfirm packaging/controller.spec`. Bundled
+configuration, plugins, trained-model artifacts, documentation, and MediaPipe resources
+are resolved independently of the repository and virtual environment. See
+[deployment](docs/deployment.md) and [developer guide](docs/DEVELOPER_GUIDE.md).
+
+Contributions must preserve dry-run defaults, centralized keyboard dispatch, unconditional
+key release, local-only processing, Python 3.11, and all quality gates. Open an issue or
+pull request with tests and a clear manual verification statement. This repository's
+license is defined by [LICENSE](LICENSE); no game assets or game software are bundled.
 
 If keys ever appear stuck, focus the terminal and press Ctrl+C, then manually tap and
 release the affected key. Every normal, Q/Esc, Ctrl+C, tracking-loss, and exception

@@ -3,7 +3,7 @@
 import argparse
 import logging
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
@@ -57,11 +57,20 @@ from src.smoothing import CommandStabilizer
 from src.utils.config_manager import ConfigurationManager
 from src.utils.file_handler import load_yaml
 from src.utils.logger import configure_logging
+from src.utils.resources import resource_path
 from src.utils.runtime_settings import RuntimeSettings
 from src.utils.validators import deep_merge, validate_config
 from src.visualization import OverlayRenderer, VisualizationSettings
 
 LOGGER = logging.getLogger(__name__)
+
+RESOURCE_CONFIG_PATHS = (
+    ("steering", "sensitivity_profiles_file"),
+    ("machine_learning", "model_path"),
+    ("machine_learning", "metadata_path"),
+    ("machine_learning", "action_mapping"),
+    ("logging", "config_file"),
+)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -119,8 +128,23 @@ def load_runtime_config(args: argparse.Namespace) -> dict[str, Any]:
     calibration = load_calibration(args.calibration)
     if args.calibration is not None:
         apply_calibration(config, calibration)
+    resolve_runtime_resource_paths(config)
     validate_config(config)
     return config
+
+
+def resolve_runtime_resource_paths(config: dict[str, Any]) -> None:
+    """Resolve bundled read-only resources independently of the working directory."""
+    for section, key in RESOURCE_CONFIG_PATHS:
+        value = config.get(section, {}).get(key)
+        if not isinstance(value, str) or not value:
+            continue
+        configured = Path(value)
+        if configured.is_absolute():
+            continue
+        bundled = resource_path(configured)
+        if bundled.exists():
+            config[section][key] = str(bundled)
 
 
 class RacingControllerApplication:
@@ -132,11 +156,19 @@ class RacingControllerApplication:
         profile_path: Path,
         calibration_loaded: bool = False,
         runtime_settings: RuntimeSettings | None = None,
+        status_callback: Callable[[str], None] | None = None,
     ) -> None:
         self.config = config
         self.profile = load_profile(profile_path)
         self.calibration_loaded = calibration_loaded
         self.runtime_settings = runtime_settings
+        self.status_callback = status_callback
+
+    def _report_status(self, status: str) -> None:
+        """Publish lightweight lifecycle status to GUI callers."""
+        LOGGER.info("Controller status: %s", status)
+        if self.status_callback:
+            self.status_callback(status)
 
     def run(self) -> None:
         """Initialize the pipeline and run until an emergency-stop event."""
@@ -165,6 +197,7 @@ class RacingControllerApplication:
         session_started = time.perf_counter()
         shutdown_reason = "normal exit"
         try:
+            self._report_status("initializing camera")
             camera_registry = CameraRegistry()
             camera_sources = camera_registry.configured(list(camera_cfg["sources"]))
             if camera_cfg.get("automatic_detection"):
@@ -197,6 +230,13 @@ class RacingControllerApplication:
                 str(camera_cfg.get("preferred_source_id", "")) or None,
                 int(camera_cfg["reconnect_attempts"]),
             )
+            self._report_status(
+                "camera ready "
+                f"({camera.diagnostics.backend}, "
+                f"{camera.diagnostics.actual_resolution[0]}x"
+                f"{camera.diagnostics.actual_resolution[1]})"
+            )
+            self._report_status("initializing MediaPipe")
             detector = HandDetector(
                 **{
                     key: tracking_cfg[key]
@@ -209,6 +249,7 @@ class RacingControllerApplication:
                     )
                 }
             )
+            self._report_status("MediaPipe ready")
             processor = FrameProcessor(flip_horizontal, camera.diagnostics.processing_resolution)
             extractor = LandmarkExtractor()
             role_tracker = HandRoleTracker(
@@ -417,14 +458,31 @@ class RacingControllerApplication:
                     float(cfg["recording"]["fps"]),
                 )
             window_name = str(cfg["visualization"]["window_name"])
+            if preview:
+                _prepare_preview_window(
+                    cv2,
+                    window_name,
+                    int(cfg["visualization"].get("preview_width", 480)),
+                    int(cfg["visualization"].get("preview_height", 270)),
+                    int(cfg["visualization"].get("preview_x", 20)),
+                    int(cfg["visualization"].get("preview_y", 60)),
+                )
             LOGGER.info(
                 "Started %s mode for %s", "dry-run" if dry_run else "LIVE", self.profile.name
             )
+            preview_started = False
+            preview_raise_frames = 0
             while True:
                 runtime_changes = (
                     self.runtime_settings.consume_changes() if self.runtime_settings else {}
                 )
+                if runtime_changes.get("emergency_stop"):
+                    manager.shutdown()
+                    shutdown_reason = "GUI emergency stop"
+                    LOGGER.warning("Emergency stop requested; all active keys released")
+                    break
                 if runtime_changes.get("shutdown_requested"):
+                    manager.shutdown()
                     shutdown_reason = "GUI stop request"
                     break
                 requested_profile = runtime_changes.get("steering.profile")
@@ -635,9 +693,26 @@ class RacingControllerApplication:
                 if session_recorder:
                     session_recorder.write(rendered, processed.timestamp, steering, pedal)
                 if preview:
-                    cv2.imshow(
-                        window_name, scale_preview(rendered, float(camera_cfg["preview_scale"]))
-                    )
+                    try:
+                        cv2.imshow(
+                            window_name,
+                            scale_preview(rendered, float(camera_cfg["preview_scale"])),
+                        )
+                    except cv2.error as exc:
+                        raise ApplicationError(
+                            "OpenCV could not create the controller preview window. "
+                            f"Build information GUI backend: {_opencv_gui_backend(cv2)}. "
+                            f"Original error: {exc}"
+                        ) from exc
+                    if not preview_started:
+                        preview_started = True
+                        preview_raise_frames = 15
+                        _set_preview_topmost(cv2, window_name, True)
+                        self._report_status("preview ready")
+                    elif preview_raise_frames > 0:
+                        preview_raise_frames -= 1
+                        if preview_raise_frames == 0:
+                            _set_preview_topmost(cv2, window_name, False)
                     key_code = cv2.waitKey(1)
                     if is_stop_key(key_code) or preview_window_closed(window_name):
                         shutdown_reason = "preview emergency stop"
@@ -707,6 +782,57 @@ class RacingControllerApplication:
             except Exception:
                 LOGGER.exception("OpenCV window cleanup failed")
             LOGGER.info("Shutdown complete (%s); all active keys released", shutdown_reason)
+
+
+def _opencv_gui_backend(cv2_module: Any) -> str:
+    """Extract the configured OpenCV GUI backend for actionable diagnostics."""
+    for line in cv2_module.getBuildInformation().splitlines():
+        if line.strip().startswith("GUI:"):
+            return line.split(":", 1)[1].strip()
+    return "unknown"
+
+
+def _set_preview_topmost(cv2_module: Any, window_name: str, enabled: bool) -> None:
+    """Raise a newly created HighGUI preview, then return it to normal z-order."""
+    try:
+        cv2_module.setWindowProperty(
+            window_name,
+            cv2_module.WND_PROP_TOPMOST,
+            1.0 if enabled else 0.0,
+        )
+        LOGGER.info("Preview topmost=%s", enabled)
+    except (AttributeError, cv2_module.error):
+        LOGGER.warning("OpenCV backend does not support preview z-order control", exc_info=True)
+
+
+def _prepare_preview_window(
+    cv2_module: Any,
+    window_name: str,
+    width: int,
+    height: int,
+    x: int,
+    y: int,
+) -> None:
+    """Create one compact, aspect-safe, user-resizable desktop preview."""
+    flags = cv2_module.WINDOW_NORMAL
+    if hasattr(cv2_module, "WINDOW_KEEPRATIO"):
+        flags |= cv2_module.WINDOW_KEEPRATIO
+    try:
+        cv2_module.namedWindow(window_name, flags)
+        cv2_module.resizeWindow(window_name, width, height)
+        cv2_module.moveWindow(window_name, x, y)
+        LOGGER.info(
+            "Prepared resizable preview: size=%dx%d position=(%d,%d)",
+            width,
+            height,
+            x,
+            y,
+        )
+    except cv2_module.error as exc:
+        raise ApplicationError(
+            "OpenCV could not prepare the resizable controller preview. "
+            f"GUI backend: {_opencv_gui_backend(cv2_module)}. Original error: {exc}"
+        ) from exc
 
 
 def main(argv: Sequence[str] | None = None) -> int:

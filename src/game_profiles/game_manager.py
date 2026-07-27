@@ -5,6 +5,7 @@ from pathlib import Path
 from src.controller.key_mapping import validate_mapping
 from src.exceptions import ConfigurationError
 from src.utils.file_handler import load_yaml
+from src.utils.resources import resource_path
 
 from .base_profile import ConfiguredGameProfile, GameProfile
 
@@ -12,8 +13,8 @@ from .base_profile import ConfiguredGameProfile, GameProfile
 class GameManager:
     """Discover game folders without imports or core-code registration."""
 
-    def __init__(self, plugins_directory: Path = Path("plugins")) -> None:
-        self.plugins_directory = plugins_directory
+    def __init__(self, plugins_directory: Path | None = None) -> None:
+        self.plugins_directory = plugins_directory or resource_path("plugins")
         self._profiles: dict[str, GameProfile] = {}
 
     def discover(self) -> dict[str, GameProfile]:
